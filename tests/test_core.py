@@ -32,6 +32,68 @@ class RadarTests(unittest.TestCase):
         self.store.delete_person(person_id)
         self.assertEqual(self.store.face_samples(), [])
 
+    def test_clear_history_preserves_tracking_and_ignores_old_exit(self):
+        person_id = self.store.add_person("同事", "colleague")
+        self.store.set_mute_zones([[0, 0, 0.5, 0.5]])
+        camera = Camera(self.store, None, Audio(self.store))
+        client = create_app(store=self.store, camera=camera).test_client()
+        track = {"id": 1, "person_id": person_id, "box": [50, 50, 250, 300],
+                 "proximity": 0.6, "alert_zone": -1, "alert_identity": None}
+        camera.tracks[1] = track
+        camera._alert(track)
+        self.assertEqual(client.delete("/api/approaches").json["deleted"], 1)
+        self.assertIn(1, camera.tracks)
+        camera.stop()
+        self.assertEqual(client.get("/api/approaches").json["total"], 0)
+        self.assertIsNotNone(self.store.person(person_id))
+        self.assertEqual(len(self.store.settings()["mute_zones"]), 1)
+        self.assertEqual(client.delete("/api/approaches").json["deleted"], 0)
+
+    def test_masks_follow_camera_and_mirror_and_reject_invalid_rectangles(self):
+        client = create_app(store=self.store).test_client()
+        self.store.set_settings({"camera_id": "first"})
+        endpoint = "/api/camera/mute-zones"
+        zones = [[0.125, 0.25, 0.375, 0.75], [0.5, 0.1, 0.75, 0.2]]
+        self.assertEqual(client.put(endpoint, json=zones).status_code, 200)
+        for invalid in ([[0, 0, 2, 1]], [[0, 0, 0, 1]], [[False, 0, 1, 1]], [None]):
+            self.assertEqual(client.put(endpoint, json=invalid).status_code, 400)
+        self.assertEqual(Store(self.tmp.name).settings()["mute_zones"], zones)
+        self.store.set_settings({"camera_id": "second"})
+        self.assertEqual(self.store.settings()["mute_zones"], [])
+        self.store.set_settings({"camera_id": "first", "mirror": False})
+        self.assertEqual(self.store.settings()["mute_zones"][0], [0.625, 0.25, 0.875, 0.75])
+        self.assertEqual(client.put(endpoint, json=[]).json["mute_zones"], [])
+
+    def test_muted_head_still_recognized_and_alerts_resume_on_exit(self):
+        self.store.set_settings({"audio_mode": "headphones"})
+        self.store.set_mute_zones([[0.1, 0.1, 0.4, 0.5]])
+        person_id = self.store.add_person("领导", "leader")
+        audio = Audio(self.store)
+        camera = Camera(self.store, None, audio)
+        track = {"id": 1, "person_id": None, "box": [70, 80, 360, 450],
+                 "head_box": [100, 100, 200, 200], "proximity": 0.9, "size": 0.62,
+                 "score": 0.8, "alert_zone": -1, "alert_identity": None, "last": 10}
+        camera.tracks[1] = track
+        with patch.object(audio, "play") as play, patch("boss_radar.runtime.time.monotonic", return_value=10):
+            camera._alert(track)
+            track["person_id"] = person_id
+            camera._alert(track)
+            current = camera.status()["tracks"][0]
+            self.assertTrue(current["muted"])
+            self.assertEqual(current["name"], "领导")
+            self.assertFalse(camera.events)
+            play.assert_not_called()
+            track["head_box"] = [230, 100, 330, 200]
+            camera._alert(track)
+            camera._alert(track)
+            play.assert_called_once_with("urgent")
+            self.assertEqual(len(camera.events), 1)
+            self.assertFalse(camera.status()["tracks"][0]["muted"])
+            camera.stop()
+        rows = self.store.approaches({}, 1, 20)["items"]
+        self.assertEqual([r["event"] for r in rows], ["disappeared", "appeared"])
+        self.assertEqual(rows[1]["level"], "none")
+
     def test_leader_alert_escalates_once_per_zone(self):
         self.store.set_settings({"audio_mode": "headphones"})
         class NoFaces:

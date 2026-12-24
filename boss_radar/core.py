@@ -28,6 +28,7 @@ DEFAULT_SETTINGS = {
     "camera_index": 0,
     "camera_id": "",
     "mirror": True,
+    "mute_zones": [],
     "audio_mode": "off",  # off, headphones, speaker
     "audio_device": "",
     "audio_device_name": "",
@@ -80,6 +81,7 @@ class Store:
                     id TEXT PRIMARY KEY, file TEXT NOT NULL, embedding TEXT NOT NULL,
                     first_seen REAL NOT NULL, last_seen REAL NOT NULL, seen_count INTEGER NOT NULL DEFAULT 1);
                 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS camera_masks (camera TEXT PRIMARY KEY, zones TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS approaches (
                     id INTEGER PRIMARY KEY, time REAL NOT NULL, name TEXT NOT NULL,
                     category TEXT NOT NULL, direction TEXT NOT NULL, proximity INTEGER NOT NULL,
@@ -121,10 +123,25 @@ class Store:
         with self.lock, self._connect() as db:
             result = dict(DEFAULT_SETTINGS)
             result.update({r["key"]: json.loads(r["value"]) for r in db.execute("SELECT * FROM settings")})
+            camera = result["camera_id"] or f"index:{result['camera_index']}"
+            row = db.execute("SELECT zones FROM camera_masks WHERE camera=?", (camera,)).fetchone()
+            if row:
+                result["mute_zones"] = json.loads(row[0])
+                if result["mirror"]:
+                    result["mute_zones"] = [[1-x2, y1, 1-x1, y2] for x1,y1,x2,y2 in result["mute_zones"]]
             return result
 
+    def set_mute_zones(self, zones):
+        with self.lock:
+            settings = self.settings()
+            camera = settings["camera_id"] or f"index:{settings['camera_index']}"
+            if settings["mirror"]:
+                zones = [[1-x2, y1, 1-x1, y2] for x1,y1,x2,y2 in zones]
+            with self._connect() as db:
+                db.execute("INSERT OR REPLACE INTO camera_masks VALUES (?,?)", (camera, json.dumps(zones)))
+
     def set_settings(self, values):
-        allowed = set(DEFAULT_SETTINGS)
+        allowed = set(DEFAULT_SETTINGS) - {"mute_zones"}
         with self.lock, self._connect() as db:
             for key, value in values.items():
                 if key not in allowed:
@@ -138,6 +155,10 @@ class Store:
                 VALUES (:time,:name,:category,:direction,:proximity,:zone,:level,:motion,:offset_pct,:event)
             """, record)
             return cursor.lastrowid
+
+    def clear_approaches(self):
+        with self.lock, self._connect() as db:
+            return db.execute("DELETE FROM approaches").rowcount
 
     def approaches(self, filters, page, size):
         conditions, params = [], []

@@ -17,6 +17,17 @@
         <div class="panel-title"><h2>实时后视</h2><div><button id="camera-start">启动摄像头</button><button id="camera-stop" class="ghost">停止</button></div></div>
         <div class="video-wrap"><img id="video" src="/video" alt="实时摄像头画面"><canvas id="video-overlay" width="640" height="480" aria-label="人体与头部检测框"></canvas><div id="video-placeholder">等待摄像头画面</div></div>
         <div class="box-legend"><span class="legend-body">人体</span><span class="legend-head">头部</span><span id="head-model-state" class="subtle"></span></div>
+        <div class="mask-toolbar">
+          <button id="mask-edit" class="ghost">设置提醒屏蔽区</button>
+          <span id="mask-count" class="subtle"></span>
+          <div id="mask-actions" hidden>
+            <button id="mask-undo" class="ghost">撤销</button>
+            <button id="mask-clear" class="ghost">清空</button>
+            <button id="mask-cancel" class="ghost">取消</button>
+            <button id="mask-save">保存屏蔽区</button>
+          </div>
+        </div>
+        <p id="mask-help" class="hint" hidden>在画面上拖拽框住后排工位的头部位置。可画多个区域，点编号可移除。保存后区内仍识别和记录，暂停声音及雷达闪烁。</p>
         <div class="camera-row"><label>摄像头 <select id="camera-device"><option value="">正在搜索设备</option></select></label><button id="camera-refresh" class="ghost">刷新设备</button><label><input id="mirror" type="checkbox" checked>水平镜像</label><button id="camera-save" class="ghost">应用画面设置</button><span id="camera-active" class="subtle"></span><span id="camera-error"></span></div>
       </article>
       <article class="panel">
@@ -79,7 +90,13 @@
       </article>
     </section>
     <section class="panel history">
-      <div class="panel-title"><h2>接近记录</h2><span class="subtle" id="history-count"></span></div>
+      <div class="panel-title">
+        <h2>接近记录</h2>
+        <div class="history-actions">
+          <span class="subtle" id="history-count"></span>
+          <button id="history-clear" class="danger">清空记录</button>
+        </div>
+      </div>
       <form id="history-filter">
         <label>开始时间<input type="datetime-local" name="start"></label>
         <label>结束时间<input type="datetime-local" name="end"></label>

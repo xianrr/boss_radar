@@ -52,6 +52,10 @@ def create_app(store=None, faces=None, audio=None, camera=None):
         except RuntimeError as exc:
             return jsonify({"error": str(exc)}), 409
 
+    @app.delete("/api/approaches")
+    def clear_approaches():
+        return jsonify({"deleted": camera.clear_history()})
+
     @app.get("/api/approaches")
     def approaches():
         filters = {key: request.args.get(key, "").strip()
@@ -167,6 +171,21 @@ def create_app(store=None, faces=None, audio=None, camera=None):
     def delete_pending(item_id):
         store.delete_pending(item_id)
         return jsonify({"ok": True})
+
+    @app.put("/api/camera/mute-zones")
+    def mute_zones():
+        zones = request.get_json(silent=True)
+        if not isinstance(zones, list) or len(zones) > 12:
+            return jsonify({"error": "最多设置 12 个屏蔽区"}), 400
+        for rect in zones:
+            if not isinstance(rect, list) or len(rect) != 4 or not all(
+                    type(v) in (int, float) and 0 <= v <= 1 for v in rect):
+                return jsonify({"error": "屏蔽区坐标无效"}), 400
+            x1, y1, x2, y2 = rect
+            if x1 >= x2 or y1 >= y2:
+                return jsonify({"error": "屏蔽区必须有宽度和高度"}), 400
+        store.set_mute_zones(zones)
+        return jsonify({"mute_zones": store.settings()["mute_zones"]})
 
     @app.route("/api/settings", methods=["GET", "PATCH"])
     def settings():

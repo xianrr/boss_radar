@@ -13,6 +13,10 @@ let lastEvent = 0;
 let eventCursorReady = false;
 let loadedSettings = false;
 let currentTracks = [];
+let savedMasks = [];
+let draftMasks = null;
+let maskDrag = null;
+const overlay = $('video-overlay');
 const pulseUntil = new Map();
 let pulseTimer;
 let audioDevicesKey = '';
@@ -37,6 +41,10 @@ function radar(tracks) {
     const el=document.createElement('span');
     el.className=`track-pill ${t.category}`;
     el.textContent=`${t.name} · ${formatOffset(t.offset_pct)} · ${t.zone} · 接近度 ${Math.round(t.proximity*100)}`;
+    if(t.muted){
+      el.classList.add('muted');
+      el.textContent+=' · 已屏蔽';
+    }
     return el;
   });
   $('track-list').replaceChildren(...(pills.length?pills:[document.createTextNode('暂无目标')]));
@@ -61,7 +69,7 @@ function drawAlertTriangles(ctx,x,y) {
 function drawRadar() {
   const now=performance.now();
   for(const [id,until] of pulseUntil){
-    if(now>=until || !currentTracks.some(t=>t.id===id))pulseUntil.delete(id);
+    if(now>=until || !currentTracks.some(t=>t.id===id && !t.muted))pulseUntil.delete(id);
   }
   if(pulseUntil.size && !pulseTimer){
     pulseTimer=setTimeout(()=>{pulseTimer=null;drawRadar();},100);
@@ -159,10 +167,101 @@ function drawTargetBox(ctx, box, color) {
   ctx.restore();
 }
 
+function maskRect(start,end) {
+  return [Math.min(start.x,end.x),Math.min(start.y,end.y),
+          Math.max(start.x,end.x),Math.max(start.y,end.y)];
+}
+
+function maskPoint(event) {
+  const bounds=overlay.getBoundingClientRect();
+  const clamp=value=>Math.min(1,Math.max(0,value));
+  return {x:clamp((event.clientX-bounds.left)/bounds.width),
+          y:clamp((event.clientY-bounds.top)/bounds.height)};
+}
+
+function drawMasks(ctx) {
+  const regions=maskDrag?[...draftMasks,maskRect(maskDrag.start,maskDrag.end)]:draftMasks;
+  ctx.save();
+  ctx.font='bold 14px sans-serif';
+  ctx.textAlign='center';
+  regions.forEach(([left,top,right,bottom],index)=>{
+    const x=left*overlay.width, y=top*overlay.height;
+    const w=(right-left)*overlay.width, h=(bottom-top)*overlay.height;
+    ctx.fillStyle='rgba(255,184,65,.22)';
+    ctx.fillRect(x,y,w,h);
+    ctx.strokeStyle='#ffc15a';
+    ctx.lineWidth=2;
+    ctx.strokeRect(x,y,w,h);
+    ctx.fillStyle='#ffc15a';
+    ctx.fillRect(x,y,26,23);
+    ctx.fillStyle='#14232b';
+    ctx.fillText(String(index+1),x+13,y+16);
+  });
+  ctx.restore();
+}
+
+function updateMaskEditor() {
+  const editing=draftMasks!==null;
+  overlay.classList.toggle('editing',editing);
+  $('mask-actions').hidden=!editing;
+  $('mask-help').hidden=!editing;
+  $('mask-edit').hidden=editing;
+  $('camera-save').disabled=editing;
+  $('mask-count').textContent=(draftMasks||savedMasks).length+' 个屏蔽区';
+  $('mask-undo').disabled=$('mask-clear').disabled=!draftMasks?.length;
+  drawVideoOverlay(currentTracks,$('video').hasAttribute('data-ready'));
+}
+
+$('mask-edit').onclick=action(()=>{
+  if(!$('video').hasAttribute('data-ready'))throw new Error('请先启动摄像头');
+  draftMasks=savedMasks.slice();
+  updateMaskEditor();
+});
+$('mask-undo').onclick=()=>{draftMasks.pop();updateMaskEditor();};
+$('mask-clear').onclick=()=>{draftMasks=[];updateMaskEditor();};
+$('mask-cancel').onclick=()=>{draftMasks=null;maskDrag=null;updateMaskEditor();};
+$('mask-save').onclick=action(async()=>{
+  const result=await api('/api/camera/mute-zones','PUT',draftMasks);
+  savedMasks=result.mute_zones;
+  draftMasks=null;
+  maskDrag=null;
+  updateMaskEditor();
+  toast('提醒屏蔽区已保存');
+});
+overlay.onpointerdown=event=>{
+  if(!draftMasks||event.button!==0||maskDrag)return;
+  const start=maskPoint(event);
+  const index=draftMasks.findLastIndex(([x,y])=>start.x>=x && start.y>=y &&
+    (start.x-x)*overlay.width<=26 && (start.y-y)*overlay.height<=23);
+  if(index>=0){
+    draftMasks.splice(index,1);
+    updateMaskEditor();
+    return;
+  }
+  if(draftMasks.length>=12){toast('最多设置 12 个屏蔽区');return;}
+  overlay.setPointerCapture(event.pointerId);
+  maskDrag={start,end:start,id:event.pointerId};
+};
+overlay.onpointermove=event=>{
+  if(maskDrag?.id!==event.pointerId)return;
+  maskDrag.end=maskPoint(event);
+  drawVideoOverlay(currentTracks,true);
+};
+overlay.onpointerup=event=>{
+  if(maskDrag?.id!==event.pointerId)return;
+  const rect=maskRect(maskDrag.start,maskPoint(event));
+  maskDrag=null;
+  if((rect[2]-rect[0])*overlay.width>=8 && (rect[3]-rect[1])*overlay.height>=8)
+    draftMasks.push(rect);
+  updateMaskEditor();
+};
+overlay.onpointercancel=()=>{maskDrag=null;updateMaskEditor();};
+
 function drawVideoOverlay(tracks, ready) {
   const c=$('video-overlay'),ctx=c.getContext('2d');
   ctx.clearRect(0,0,c.width,c.height);
   if(!ready)return;
+  if(draftMasks){drawMasks(ctx);return;}
   for(const t of tracks){
     for(const [box,color] of [[t.body_box,'#65df9f'],[t.head_box,'#69caff']]){
       if(!box)continue;
@@ -170,7 +269,7 @@ function drawVideoOverlay(tracks, ready) {
     }
     const box=t.head_box||t.body_box;
     if(!box)continue;
-    const label=t.name||'未知';
+    const label=(t.name||'未知')+(t.muted?' · 已屏蔽':'');
     ctx.font='15px sans-serif';
     const width=Math.min(220,ctx.measureText(label).width+14);
     const x=Math.max(0,Math.min(c.width-width,box[0]));
@@ -317,6 +416,14 @@ historyForm.onreset=action(async()=>{
 });
 $('history-prev').onclick=action(()=>loadHistory(historyPage-1));
 $('history-next').onclick=action(()=>loadHistory(historyPage+1));
+$('history-clear').onclick=action(async()=>{
+  const {total}=await api('/api/approaches?size=1');
+  if(!total){toast('暂无接近记录');return;}
+  if(!confirm(`清空全部 ${total} 条接近记录？包括当前筛选范围以外的记录，清空后无法恢复。`))return;
+  const {deleted}=await api('/api/approaches','DELETE');
+  historyForm.reset();
+  toast(`已清空 ${deleted} 条接近记录`);
+});
 
 async function poll() {
   try{
@@ -335,6 +442,10 @@ async function poll() {
       loadedSettings=true;
       setSettings(state.settings);
       loadCameras(state.settings.camera_id).catch(err=>toast(err.message));
+    }
+    if(!draftMasks){
+      savedMasks=state.settings.mute_zones;
+      $('mask-count').textContent=savedMasks.length+' 个屏蔽区';
     }
     const fresh=eventCursorReady?cam.events.filter(ev=>ev.time>lastEvent):[];
     for(const ev of fresh){

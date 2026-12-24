@@ -146,6 +146,17 @@ def horizontal_position(track):
     return max(0, min(1, (box[0] + box[2]) / 1280))
 
 
+def in_mute_zone(track, settings):
+    zones = settings["mute_zones"]
+    if not zones:
+        return False
+    box = track.get("head_box") or track["box"]
+    x = horizontal_position(track)
+    # With only a body box, approximate the head at its upper fifth.
+    y = (box[1] + (box[3] - box[1]) * (0.5 if track.get("head_box") else 0.2)) / 480
+    return any(x1 <= x <= x2 and y1 <= y <= y2 for x1, y1, x2, y2 in zones)
+
+
 def visit_motion(initial, final):
     change = final - initial
     if change >= 4:
@@ -301,6 +312,7 @@ class Camera:
             p = self.store.person(t["person_id"]) if t["person_id"] else None
             result.append({"id": t["id"], "x": x, "size": round(t["size"], 3), "proximity": round(proximity, 3), "direction": direction, "zone": zone,
                            "offset_pct": round((x - 0.5) * 100, 1),
+                           "muted": in_mute_zone(t, s),
                            "body_box": t.get("body_box"), "head_box": t.get("head_box"),
                            "name": p["name"] if p else "未知", "category": p["category"] if p else "unknown",
                            "confidence": round(t["score"], 3)})
@@ -460,12 +472,21 @@ class Camera:
                         t["pending_saved"] = True
             self._alert(t, settings)
 
+    def clear_history(self):
+        with self.lock:
+            count = self.store.clear_approaches()
+            for track in self.tracks.values():
+                if "entry_points" in track:
+                    track["history_cleared"] = True
+            self.history_id = 0
+            return count
+
     def _finish_tracks(self, now=None):
         # Allow a brief occlusion before closing a visit.
         for key, track in list(self.tracks.items()):
             if now is not None and now - track["last"] < 2:
                 continue
-            if "entry_points" in track:
+            if "entry_points" in track and not track.get("history_cleared"):
                 record = self._snapshot(track, self.store.settings(), "disappeared", "none")
                 record["motion"] = visit_motion(track["entry_points"], record["proximity"])
                 self.history_id = self.store.record_approach(record)
@@ -488,7 +509,11 @@ class Camera:
         zone = proximity_zone(track["proximity"], s)
         identity = track["person_id"] or "unknown"
         first = "entry_points" not in track
-        new_alert = zone >= track["alert_zone"] and (
+        muted = in_mute_zone(track, s)
+        if muted:
+            track["alert_zone"] = -1
+            track["alert_identity"] = None
+        new_alert = not muted and zone >= track["alert_zone"] and (
             zone != track["alert_zone"] or identity != track.get("alert_identity"))
         if not first and not new_alert:
             return
