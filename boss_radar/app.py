@@ -52,6 +52,26 @@ def create_app(store=None, faces=None, audio=None, camera=None):
         except RuntimeError as exc:
             return jsonify({"error": str(exc)}), 409
 
+    @app.get("/api/approaches")
+    def approaches():
+        filters = {key: request.args.get(key, "").strip()
+                   for key in ("name", "category", "direction", "level")}
+        try:
+            page = int(request.args.get("page", 1))
+            size = int(request.args.get("size", 20))
+            if not 1 <= page <= 1_000_000 or not 1 <= size <= 100:
+                raise ValueError
+            for key in ("start", "end", "min", "max"):
+                if request.args.get(key):
+                    filters[key] = int(request.args[key])
+            if not 0 <= filters.get("min", 0) <= filters.get("max", 100) <= 100:
+                raise ValueError
+            if filters.get("start", 0) >= filters.get("end", 253402300800):
+                raise ValueError
+        except ValueError:
+            return jsonify({"error": "请检查时间、接近度范围和页码"}), 400
+        return jsonify(store.approaches(filters, page, size))
+
     @app.post("/api/camera/stop")
     def stop():
         try:

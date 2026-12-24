@@ -33,6 +33,7 @@ class RadarTests(unittest.TestCase):
         self.assertEqual(self.store.face_samples(), [])
 
     def test_leader_alert_escalates_once_per_zone(self):
+        self.store.set_settings({"audio_mode": "headphones"})
         class NoFaces:
             ready = False
         class FakeAudio:
@@ -50,8 +51,10 @@ class RadarTests(unittest.TestCase):
         camera._alert(track)
         self.assertEqual(audio.levels, ["soft", "urgent"])
         self.assertEqual(len(camera.events), 2)
+        self.assertEqual([e["level"] for e in camera.events], ["urgent", "soft"])
 
     def test_recognition_upgrade_warns_at_same_distance(self):
+        self.store.set_settings({"audio_mode": "headphones"})
         class NoFaces:
             ready = False
         class FakeAudio:
@@ -66,6 +69,35 @@ class RadarTests(unittest.TestCase):
         track["person_id"] = person_id
         camera._alert(track)
         self.assertEqual(audio.levels, ["urgent"])
+
+    def test_history_survives_restart_and_filters_unalerted_movements(self):
+        person_id = self.store.add_person("小王", "self")
+        camera = Camera(self.store, None, Audio(self.store))
+        track = {"person_id": person_id, "box": [100, 40, 180, 200], "proximity": 0.55,
+                 "alert_zone": -1, "alert_identity": None, "observations": 1}
+        camera._alert(track)
+        track["observations"] = 2
+        with patch("boss_radar.runtime.time.time", side_effect=[100, 101, 102, 103]):
+            camera._alert(track)
+            track["proximity"] = 0.56
+            camera._alert(track)
+            track["proximity"] = 0.69
+            camera._alert(track)
+            track["box"] = [480, 40, 560, 200]
+            camera._alert(track)
+            track["proximity"] = 0.42
+            camera._alert(track)
+        self.assertFalse(camera.events)
+        client = create_app(store=Store(self.tmp.name)).test_client()
+        result = client.get("/api/approaches?size=2&page=2").json
+        self.assertEqual(result["total"], 4)
+        self.assertEqual([r["proximity"] for r in result["items"]], [69, 55])
+        query = {"name": "王", "category": "self", "direction": "右", "level": "none",
+                 "start": 102, "end": 103, "min": 65, "max": 70}
+        result = client.get("/api/approaches", query_string=query).json
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["items"][0]["time"], 102)
+        self.assertEqual(client.get("/api/approaches?min=90&max=10").status_code, 400)
 
     def test_self_can_be_managed_without_alerts(self):
         class NoFaces:

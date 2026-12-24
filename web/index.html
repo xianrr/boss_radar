@@ -78,7 +78,41 @@
         <button id="save-audio">保存声音设置</button><p id="audio-state" class="hint"></p>
       </article>
     </section>
-    <section class="panel"><div class="panel-title"><h2>最近提醒</h2></div><div id="events" class="events">暂无提醒</div></section>
+    <section class="panel history">
+      <div class="panel-title"><h2>接近记录</h2><span class="subtle" id="history-count"></span></div>
+      <form id="history-filter">
+        <label>开始时间<input type="datetime-local" name="start"></label>
+        <label>结束时间<input type="datetime-local" name="end"></label>
+        <label>人员<input name="name" placeholder="输入姓名或未知" maxlength="80"></label>
+        <label>人员类型<select name="category">
+          <option value="">全部</option><option value="self">自己</option><option value="leader">领导</option>
+          <option value="colleague">同事</option><option value="other">其他</option><option value="unknown">未知</option>
+        </select></label>
+        <label>方向<select name="direction">
+          <option value="">全部</option><option>左</option><option>中</option><option>右</option>
+        </select></label>
+        <label>接近度<span class="score-range">
+          <input type="number" name="min" min="0" max="100" placeholder="0" aria-label="最低接近度">至
+          <input type="number" name="max" min="0" max="100" placeholder="100" aria-label="最高接近度">
+        </span></label>
+        <label>提醒等级<select name="level">
+          <option value="">全部</option><option value="none">无提醒</option><option value="visual">仅视觉</option>
+          <option value="soft">一级</option><option value="urgent">二级</option>
+        </select></label>
+        <div class="history-actions"><button type="submit">查询</button><button type="reset" class="ghost">重置</button></div>
+      </form>
+      <div class="history-scroll">
+        <table>
+          <thead><tr><th>时间</th><th>人员</th><th>人员类型</th><th>方向</th><th>接近度</th><th>提醒等级</th></tr></thead>
+          <tbody id="history-rows"><tr><td colspan="6">正在加载记录</td></tr></tbody>
+        </table>
+      </div>
+      <div class="history-actions history-pages">
+        <button id="history-prev" class="ghost" disabled>上一页</button>
+        <span id="history-page" class="subtle"></span>
+        <button id="history-next" class="ghost" disabled>下一页</button>
+      </div>
+    </section>
   </main>
   <div id="toast" role="status"></div>
   <script src="/web/app.js"></script>

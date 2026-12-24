@@ -235,6 +235,73 @@ async function loadPending() {
   }
   if(!items.length)list.textContent='暂无待维护人脸';
 }
+const levelNames={none:'无提醒',visual:'仅视觉',soft:'一级',urgent:'二级'};
+const historyForm=$('history-filter');
+let historyFilters=new URLSearchParams();
+let historyPage=1;
+let historyRevision=null;
+let historyRequest=0;
+
+async function loadHistory(page) {
+  const requestId=++historyRequest;
+  historyPage=page;
+  const params=new URLSearchParams(historyFilters);
+  params.set('page',page);
+  let result;
+  try{
+    result=await api('/api/approaches?'+params);
+  }catch(err){
+    if(requestId===historyRequest)historyPage=1;
+    throw err;
+  }
+  if(requestId!==historyRequest)return;
+  const pages=Math.max(1,Math.ceil(result.total/result.size));
+  $('history-count').textContent='共 '+result.total+' 条';
+  $('history-page').textContent=page+' / '+pages;
+  $('history-prev').disabled=page<=1;
+  $('history-next').disabled=page>=pages;
+  const rows=result.items.map(record=>{
+    const row=document.createElement('tr');
+    const time=new Date(record.time*1000).toLocaleString('zh-CN',{hour12:false});
+    const values=[time,record.name,categoryNames[record.category],record.direction,
+                  record.proximity+' / 100 · '+record.zone,levelNames[record.level]];
+    for(const value of values)row.insertCell().textContent=value;
+    row.lastElementChild.dataset.level=record.level;
+    return row;
+  });
+  if(!rows.length){
+    const row=document.createElement('tr');
+    const cell=row.insertCell();
+    cell.colSpan=6;
+    cell.textContent=historyFilters.size?'没有符合条件的记录':'暂无接近记录';
+    rows.push(row);
+  }
+  $('history-rows').replaceChildren(...rows);
+}
+
+historyForm.onsubmit=action(async()=>{
+  const filters=new URLSearchParams();
+  for(const [key,value] of new FormData(historyForm)){
+    if(!value.trim())continue;
+    if(key==='start'||key==='end'){
+      const seconds=new Date(value).getTime()/1000;
+      filters.set(key,seconds+(key==='end'?60:0));
+    }else filters.set(key,value.trim());
+  }
+  if(filters.has('start') && Number(filters.get('start'))>=Number(filters.get('end')))
+    throw new Error('结束时间应晚于开始时间');
+  if(Number(filters.get('min'))>Number(filters.get('max')??100))
+    throw new Error('最低接近度不能超过最高接近度');
+  historyFilters=filters;
+  await loadHistory(1);
+});
+historyForm.onreset=action(async()=>{
+  historyFilters=new URLSearchParams();
+  await loadHistory(1);
+});
+$('history-prev').onclick=action(()=>loadHistory(historyPage-1));
+$('history-next').onclick=action(()=>loadHistory(historyPage+1));
+
 async function poll() {
   try{
     const state=await api('/api/status');const cam=state.camera;
@@ -261,7 +328,13 @@ async function poll() {
     eventCursorReady=true;
     radar(cam.tracks);
     drawVideoOverlay(cam.tracks,cam.has_frame);
-    const events=$('events');events.replaceChildren(...(cam.events.length?cam.events.map(ev=>{const e=document.createElement('span');e.className='event';e.textContent=`${new Date(ev.time*1000).toLocaleTimeString()} ${ev.name} · ${ev.zone} · ${ev.sound?'声音 + 视觉':'视觉'}`;return e;}):[document.createTextNode('暂无提醒')]));
+    if(historyRevision!==cam.history_id && historyPage===1){
+      historyRevision=cam.history_id;
+      loadHistory(1).catch(err=>{
+        historyRevision=null;
+        $('history-count').textContent=err.message;
+      });
+    }
   }catch(err){$('state-text').textContent='连接失败';}
   finally{setTimeout(poll,350);}
 }

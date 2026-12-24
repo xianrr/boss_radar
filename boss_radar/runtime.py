@@ -137,6 +137,10 @@ def proximity_from_detection(detection):
     return min(1.0, max(0.0, float(y2 - y1) / 420.0))
 
 
+def direction_for(x, settings):
+    return "左" if x < settings["left_boundary"] else "右" if x > settings["right_boundary"] else "中"
+
+
 def proximity_zone(proximity, settings):
     if proximity >= settings["near_boundary"]:
         return 2
@@ -218,6 +222,7 @@ class Camera:
         self.latest_jpg = None
         self.tracks = {}
         self.events = deque(maxlen=30)
+        self.history_id = 0
         self.next_id = 1
         cv2.setNumThreads(2)
         self.hog = cv2.HOGDescriptor()
@@ -265,7 +270,8 @@ class Camera:
         with self.lock:
             return {"running": self.running, "error": self.error, "has_frame": self.latest_jpg is not None,
                     "active_device": self.active_device,
-                    "tracks": self._public_tracks(), "events": list(self.events)}
+                    "tracks": self._public_tracks(), "events": list(self.events),
+                    "history_id": self.history_id}
 
     def _public_tracks(self):
         now = time.monotonic()
@@ -277,7 +283,7 @@ class Camera:
             anchor = t["head_box"] or t["box"]
             x = (anchor[0] + anchor[2]) / 2 / 640
             proximity = distance_score(t["size"], s["seat_scale"])
-            direction = "左" if x < s["left_boundary"] else "右" if x > s["right_boundary"] else "中"
+            direction = direction_for(x, s)
             zone = ["远", "中", "近"][proximity_zone(proximity, s)]
             p = self.store.person(t["person_id"]) if t["person_id"] else None
             result.append({"id": t["id"], "x": x, "size": round(t["size"], 3), "proximity": round(proximity, 3), "direction": direction, "zone": zone,
@@ -448,23 +454,35 @@ class Camera:
         s = settings or self.store.settings()
         zone = proximity_zone(track["proximity"], s)
         identity = track["person_id"] or "unknown"
-        if zone < track["alert_zone"] or (zone == track["alert_zone"] and identity == track.get("alert_identity")):
-            return
-        track["alert_zone"] = zone
-        track["alert_identity"] = identity
-        p = self.store.person(track["person_id"]) if track["person_id"] else None
-        category = p["category"] if p else "unknown"
-        rule = s[f"{category}_alert"]
-        if rule == "off":
-            return
         anchor = track.get("head_box") or track["box"]
-        event = {"time": time.time(), "track_id": track.get("id"),
-                 "name": p["name"] if p else "未知", "category": category,
-                 "zone": ["远", "中", "近"][zone], "sound": rule == "sound" and zone >= 1,
-                 "direction": "左" if (anchor[0] + anchor[2]) / 1280 < s["left_boundary"] else
-                              "右" if (anchor[0] + anchor[2]) / 1280 > s["right_boundary"] else "中"}
-        with self.lock:
-            self.events.appendleft(event)
-        if event["sound"]:
-            self.audio.play("urgent" if zone == 2 else "soft")
+        direction = direction_for((anchor[0] + anchor[2]) / 1280, s)
+        points = round(track["proximity"] * 100)
+        state = (identity, direction, zone)
+        previous = track.get("last_record")
+        if previous and previous[0] == state and abs(points - previous[1]) < 10:
+            return
 
+        person = self.store.person(track["person_id"]) if track["person_id"] else None
+        category = person["category"] if person else "unknown"
+        rule = s[f"{category}_alert"]
+        new_alert = zone >= track["alert_zone"] and (
+            zone != track["alert_zone"] or identity != track.get("alert_identity"))
+        if new_alert:
+            track["alert_zone"] = zone
+            track["alert_identity"] = identity
+
+        level = "none"
+        if new_alert and rule != "off":
+            level = "visual"
+            if rule == "sound" and zone >= 1 and s["audio_mode"] != "off":
+                level = "urgent" if zone == 2 else "soft"
+
+        record = {"time": time.time(), "name": person["name"] if person else "未知",
+                  "category": category, "zone": ["远", "中", "近"][zone],
+                  "direction": direction, "proximity": points, "level": level}
+        self.history_id = self.store.record_approach(record)
+        track["last_record"] = (state, points)
+        if level != "none":
+            self.events.appendleft({**record, "track_id": track.get("id"), "sound": level != "visual"})
+            if level in ("soft", "urgent"):
+                self.audio.play(level)

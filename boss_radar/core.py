@@ -80,6 +80,11 @@ class Store:
                     id TEXT PRIMARY KEY, file TEXT NOT NULL, embedding TEXT NOT NULL,
                     first_seen REAL NOT NULL, last_seen REAL NOT NULL, seen_count INTEGER NOT NULL DEFAULT 1);
                 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS approaches (
+                    id INTEGER PRIMARY KEY, time REAL NOT NULL, name TEXT NOT NULL,
+                    category TEXT NOT NULL, direction TEXT NOT NULL, proximity INTEGER NOT NULL,
+                    zone TEXT NOT NULL, level TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS approaches_time ON approaches(time DESC, id DESC);
             """)
 
             saved = dict(db.execute("SELECT key, value FROM settings"))
@@ -117,6 +122,36 @@ class Store:
                 if key not in allowed:
                     raise ValueError(f"Unknown setting: {key}")
                 db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (key, json.dumps(value)))
+
+    def record_approach(self, record):
+        with self.lock, self._connect() as db:
+            cursor = db.execute("""
+                INSERT INTO approaches(time,name,category,direction,proximity,zone,level)
+                VALUES (:time,:name,:category,:direction,:proximity,:zone,:level)
+            """, record)
+            return cursor.lastrowid
+
+    def approaches(self, filters, page, size):
+        conditions, params = [], []
+        for key in ("category", "direction", "level"):
+            if filters.get(key):
+                conditions.append(f"{key} = ?")
+                params.append(filters[key])
+        if filters.get("name"):
+            conditions.append("instr(lower(name), lower(?)) > 0")
+            params.append(filters["name"])
+        for key, clause in (("start", "time >= ?"), ("end", "time < ?"),
+                            ("min", "proximity >= ?"), ("max", "proximity <= ?")):
+            if key in filters:
+                conditions.append(clause)
+                params.append(filters[key])
+        where = " WHERE " + " AND ".join(conditions) if conditions else ""
+        with self.lock, self._connect() as db:
+            total = db.execute("SELECT count(*) FROM approaches" + where, params).fetchone()[0]
+            rows = db.execute("SELECT * FROM approaches" + where +
+                              " ORDER BY time DESC, id DESC LIMIT ? OFFSET ?",
+                              [*params, size, (page - 1) * size])
+            return {"total": total, "items": [dict(row) for row in rows], "page": page, "size": size}
 
     def people(self):
         with self.lock, self._connect() as db:
