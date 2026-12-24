@@ -1,6 +1,7 @@
 const $ = (id) => document.getElementById(id);
 const categoryNames = {self: '自己', leader: '领导', colleague: '同事', other: '其他', unknown: '未知'};
-const motionNames = {observing:'观察中', approaching:'接近', receding:'远离', stable:'稳定'};
+const motionNames = {approaching:'接近', receding:'远离', stable:'稳定'};
+const eventNames = {appeared:'出现', disappeared:'消失'};
 
 function formatOffset(value) {
   if(value==null)return '—';
@@ -35,7 +36,7 @@ function radar(tracks) {
   const pills=tracks.map(t=>{
     const el=document.createElement('span');
     el.className=`track-pill ${t.category}`;
-    el.textContent=`${t.name} · ${formatOffset(t.offset_pct)} · ${t.zone} · 接近度 ${Math.round(t.proximity*100)} · ${motionNames[t.motion]}`;
+    el.textContent=`${t.name} · ${formatOffset(t.offset_pct)} · ${t.zone} · 接近度 ${Math.round(t.proximity*100)}`;
     return el;
   });
   $('track-list').replaceChildren(...(pills.length?pills:[document.createTextNode('暂无目标')]));
@@ -277,7 +278,7 @@ async function loadHistory(page) {
   const rows=result.items.map(record=>{
     const row=document.createElement('tr');
     const time=new Date(record.time*1000).toLocaleString('zh-CN',{hour12:false});
-    const values=[time,record.name,categoryNames[record.category],record.direction,
+    const values=[time,eventNames[record.event]??'—',record.name,categoryNames[record.category],record.direction,
                   formatOffset(record.offset_pct),record.proximity+' / 100 · '+record.zone,
                   motionNames[record.motion]??'—',levelNames[record.level]];
     for(const value of values)row.insertCell().textContent=value;
@@ -287,7 +288,7 @@ async function loadHistory(page) {
   if(!rows.length){
     const row=document.createElement('tr');
     const cell=row.insertCell();
-    cell.colSpan=8;
+    cell.colSpan=9;
     cell.textContent=historyFilters.size?'没有符合条件的记录':'暂无接近记录';
     rows.push(row);
   }

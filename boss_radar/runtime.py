@@ -146,23 +146,11 @@ def horizontal_position(track):
     return max(0, min(1, (box[0] + box[2]) / 1280))
 
 
-def motion_for(track, now, source):
-    # Face, head and body boxes have different scales. A switch is not movement.
-    if source != track.get("motion_source"):
-        track["motion_source"] = source
-        track["motion_samples"] = deque()
-    samples = track.setdefault("motion_samples", deque())
-    points = track["proximity"] * 100
-    samples.append((now, points))
-    while samples and now - samples[0][0] > 1.5:
-        samples.popleft()
-    if now - samples[0][0] < 0.6:
-        return "observing"
-    change = points - samples[0][1]
-    # A smaller stopping threshold prevents jitter around the start threshold.
-    if change >= (2 if track.get("motion") == "approaching" else 4):
+def visit_motion(initial, final):
+    change = final - initial
+    if change >= 4:
         return "approaching"
-    if change <= (-2 if track.get("motion") == "receding" else -4):
+    if change <= -4:
         return "receding"
     return "stable"
 
@@ -264,7 +252,7 @@ class Camera:
                 self.running = True
                 self.error = ""
                 self.latest_jpg = None
-                self.tracks.clear()
+                self._finish_tracks()
                 self.active_device = None
                 self.worker = threading.Thread(target=self._run, daemon=True)
                 self.worker.start()
@@ -274,7 +262,7 @@ class Camera:
             with self.lock:
                 self.running = False
                 self.latest_jpg = None
-                self.tracks.clear()
+                self._finish_tracks()
                 self.active_device = None
                 worker = self.worker
             if worker and worker.is_alive():
@@ -312,7 +300,7 @@ class Camera:
             zone = ["远", "中", "近"][proximity_zone(proximity, s)]
             p = self.store.person(t["person_id"]) if t["person_id"] else None
             result.append({"id": t["id"], "x": x, "size": round(t["size"], 3), "proximity": round(proximity, 3), "direction": direction, "zone": zone,
-                           "motion": t.get("motion", "observing"), "offset_pct": round((x - 0.5) * 100, 1),
+                           "offset_pct": round((x - 0.5) * 100, 1),
                            "body_box": t.get("body_box"), "head_box": t.get("head_box"),
                            "name": p["name"] if p else "未知", "category": p["category"] if p else "unknown",
                            "confidence": round(t["score"], 3)})
@@ -387,7 +375,7 @@ class Camera:
             with self.lock:
                 self.running = False
                 self.latest_jpg = None
-                self.tracks.clear()
+                self._finish_tracks()
                 self.active_device = None
 
     def _process(self, frame, detect_body=True):
@@ -432,9 +420,10 @@ class Camera:
             self._update_tracks(detections, settings, samples, frame, detect_body, now)
 
     def _update_tracks(self, detections, settings, samples, frame, detect_body, now):
+        self._finish_tracks(now)
         used = set()
         for d in detections:
-            candidates = [(detection_overlap(d, t), key) for key, t in self.tracks.items() if key not in used and now - t["last"] < 2]
+            candidates = [(detection_overlap(d, t), key) for key, t in self.tracks.items() if key not in used]
             score, key = max(candidates, default=(0, None))
             measured = proximity_from_detection(d)
             if score < 0.18:
@@ -456,8 +445,6 @@ class Camera:
             alpha = 0.6 if measured > t["size"] else 0.4
             t["size"] += alpha * (measured - t["size"])
             t["proximity"] = distance_score(t["size"], settings["seat_scale"])
-            source = "face" if d["face"] is not None else "head" if d["head_box"] else "body"
-            t["motion"] = motion_for(t, now, source)
             if d["face"] is not None and now >= t.get("next_match", 0):
                 crop, vector = self.faces.embedding(frame, d["face"])
                 person_id, confidence = self.faces.best_match(vector, samples, float(settings["match_threshold"]))
@@ -472,9 +459,27 @@ class Camera:
                         self.store.add_pending(crop, vector)
                         t["pending_saved"] = True
             self._alert(t, settings)
-        for key in list(self.tracks):
-            if now - self.tracks[key]["last"] > 3:
-                del self.tracks[key]
+
+    def _finish_tracks(self, now=None):
+        # Allow a brief occlusion before closing a visit.
+        for key, track in list(self.tracks.items()):
+            if now is not None and now - track["last"] < 2:
+                continue
+            if "entry_points" in track:
+                record = self._snapshot(track, self.store.settings(), "disappeared", "none")
+                record["motion"] = visit_motion(track["entry_points"], record["proximity"])
+                self.history_id = self.store.record_approach(record)
+            del self.tracks[key]
+
+    def _snapshot(self, track, settings, event, level):
+        person = self.store.person(track["person_id"]) if track["person_id"] else None
+        x = horizontal_position(track)
+        zone = proximity_zone(track["proximity"], settings)
+        return {"time": time.time(), "name": person["name"] if person else "未知",
+                "category": person["category"] if person else "unknown",
+                "zone": ["远", "中", "近"][zone], "direction": direction_for(x, settings),
+                "proximity": round(track["proximity"] * 100), "level": level,
+                "motion": None, "offset_pct": round((x - 0.5) * 100, 1), "event": event}
 
     def _alert(self, track, settings=None):
         if track.get("observations", 2) < 2:
@@ -482,36 +487,27 @@ class Camera:
         s = settings or self.store.settings()
         zone = proximity_zone(track["proximity"], s)
         identity = track["person_id"] or "unknown"
-        x = horizontal_position(track)
-        direction = direction_for(x, s)
-        motion = track.get("motion", "observing")
-        points = round(track["proximity"] * 100)
-        state = (identity, direction, zone, motion)
-        previous = track.get("last_record")
-        if previous and previous[0] == state and abs(points - previous[1]) < 10:
-            return
-
-        person = self.store.person(track["person_id"]) if track["person_id"] else None
-        category = person["category"] if person else "unknown"
-        rule = s[f"{category}_alert"]
+        first = "entry_points" not in track
         new_alert = zone >= track["alert_zone"] and (
             zone != track["alert_zone"] or identity != track.get("alert_identity"))
+        if not first and not new_alert:
+            return
         if new_alert:
             track["alert_zone"] = zone
             track["alert_identity"] = identity
 
+        record = self._snapshot(track, s, "appeared", "none")
+        rule = s[f"{record['category']}_alert"]
         level = "none"
         if new_alert and rule != "off":
             level = "visual"
             if rule == "sound" and zone >= 1 and s["audio_mode"] != "off":
                 level = "urgent" if zone == 2 else "soft"
 
-        record = {"time": time.time(), "name": person["name"] if person else "未知",
-                  "category": category, "zone": ["远", "中", "近"][zone],
-                  "direction": direction, "proximity": points, "level": level,
-                  "motion": motion, "offset_pct": round((x - 0.5) * 100, 1)}
-        self.history_id = self.store.record_approach(record)
-        track["last_record"] = (state, points)
+        record["level"] = level
+        if first:
+            self.history_id = self.store.record_approach(record)
+            track["entry_points"] = record["proximity"]
         if level != "none":
             self.events.appendleft({**record, "track_id": track.get("id"), "sound": level != "visual"})
             if level in ("soft", "urgent"):

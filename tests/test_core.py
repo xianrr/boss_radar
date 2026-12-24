@@ -8,7 +8,7 @@ import numpy as np
 
 from boss_radar.app import create_app
 from boss_radar.core import ROOT, Store, distance_score
-from boss_radar.runtime import Audio, Camera, motion_for, open_capture, proximity_from_detection, proximity_zone
+from boss_radar.runtime import Audio, Camera, open_capture, proximity_from_detection, proximity_zone
 
 
 class RadarTests(unittest.TestCase):
@@ -70,51 +70,53 @@ class RadarTests(unittest.TestCase):
         camera._alert(track)
         self.assertEqual(audio.levels, ["urgent"])
 
-    def test_motion_changes_are_recorded_in_same_zone_without_new_alerts(self):
+    def test_one_entry_and_exit_despite_movement_and_alerts(self):
         camera = Camera(self.store, None, Audio(self.store))
-        track = {"person_id": None, "box": [320, 20, 448, 200],
-                 "alert_zone": -1, "alert_identity": None}
-        for now, score in [(0, .55), (.4, .57), (.8, .61), (1.2, .50), (2.8, .51), (3.5, .51)]:
+        track = {"id": 1, "person_id": None, "box": [320, 20, 448, 200],
+                 "alert_zone": -1, "alert_identity": None, "last": 10}
+        camera.tracks[1] = track
+        for score in [.55, .57, .61, .50, .91, .81]:
             track["proximity"] = score
-            track["motion"] = motion_for(track, now, "head")
             camera._alert(track)
-        self.assertEqual(len(camera.events), 1)
+        self.assertEqual(len(camera.events), 2)
+        camera._finish_tracks(11.9)
+        self.assertEqual(self.store.approaches({}, 1, 20)["total"], 1)
+        camera._finish_tracks(12)
+        camera.stop()
         client = create_app(store=self.store, camera=camera).test_client()
         rows = client.get("/api/approaches").json["items"]
-        self.assertEqual([r["motion"] for r in rows],
-                         ["stable", "observing", "receding", "approaching", "observing"])
-        self.assertEqual(client.get("/api/approaches?motion=approaching").json["total"], 1)
+        self.assertEqual([r["event"] for r in rows], ["disappeared", "appeared"])
+        self.assertEqual(rows[0]["motion"], "approaching")
         self.assertEqual(rows[0]["offset_pct"], 10.0)
-        track["proximity"] = .72
-        self.assertEqual(motion_for(track, 3.9, "face"), "observing")
+        self.assertIsNone(rows[1]["motion"])
 
     def test_history_survives_restart_and_filters_unalerted_movements(self):
         person_id = self.store.add_person("小王", "self")
         camera = Camera(self.store, None, Audio(self.store))
         track = {"person_id": person_id, "box": [100, 40, 180, 200], "proximity": 0.55,
                  "alert_zone": -1, "alert_identity": None, "observations": 1}
+        camera.tracks[1] = track
         camera._alert(track)
         track["observations"] = 2
-        with patch("boss_radar.runtime.time.time", side_effect=[100, 101, 102, 103]):
-            camera._alert(track)
-            track["proximity"] = 0.56
+        with patch("boss_radar.runtime.time.time", side_effect=[100, 103]):
             camera._alert(track)
             track["proximity"] = 0.69
             camera._alert(track)
             track["box"] = [480, 40, 560, 200]
-            camera._alert(track)
             track["proximity"] = 0.42
             camera._alert(track)
+            camera.stop()
         self.assertFalse(camera.events)
         client = create_app(store=Store(self.tmp.name)).test_client()
-        result = client.get("/api/approaches?size=2&page=2").json
-        self.assertEqual(result["total"], 4)
-        self.assertEqual([r["proximity"] for r in result["items"]], [69, 55])
+        result = client.get("/api/approaches?size=1&page=2").json
+        self.assertEqual(result["total"], 2)
+        self.assertEqual(result["items"][0]["proximity"], 55)
         query = {"name": "王", "category": "self", "direction": "右", "level": "none",
-                 "start": 102, "end": 103, "min": 65, "max": 70}
+                 "event": "disappeared", "motion": "receding",
+                 "start": 102, "end": 104, "min": 40, "max": 45}
         result = client.get("/api/approaches", query_string=query).json
         self.assertEqual(result["total"], 1)
-        self.assertEqual(result["items"][0]["time"], 102)
+        self.assertEqual(result["items"][0]["time"], 103)
         self.assertEqual(client.get("/api/approaches?min=90&max=10").status_code, 400)
 
     def test_self_can_be_managed_without_alerts(self):

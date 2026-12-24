@@ -91,9 +91,12 @@
         <label>方向<select name="direction">
           <option value="">全部</option><option>左</option><option>中</option><option>右</option>
         </select></label>
+        <label>事件<select name="event">
+          <option value="">全部</option><option value="appeared">出现</option><option value="disappeared">消失</option>
+        </select></label>
         <label>移动趋势<select name="motion">
           <option value="">全部</option><option value="approaching">接近</option><option value="receding">远离</option>
-          <option value="stable">稳定</option><option value="observing">观察中</option>
+          <option value="stable">稳定</option>
         </select></label>
         <label>接近度<span class="score-range">
           <input type="number" name="min" min="0" max="100" placeholder="0" aria-label="最低接近度">至
@@ -107,8 +110,8 @@
       </form>
       <div class="history-scroll">
         <table>
-          <thead><tr><th>时间</th><th>人员</th><th>人员类型</th><th>方向</th><th>水平偏移</th><th>接近度</th><th>移动趋势</th><th>提醒等级</th></tr></thead>
-          <tbody id="history-rows"><tr><td colspan="8">正在加载记录</td></tr></tbody>
+          <thead><tr><th>时间</th><th>事件</th><th>人员</th><th>人员类型</th><th>方向</th><th>水平偏移</th><th>接近度</th><th>移动趋势</th><th>提醒等级</th></tr></thead>
+          <tbody id="history-rows"><tr><td colspan="9">正在加载记录</td></tr></tbody>
         </table>
       </div>
       <div class="history-actions history-pages">

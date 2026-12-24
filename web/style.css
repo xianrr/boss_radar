@@ -27,7 +27,7 @@
 .history th,.history td{padding:12px 14px;border-bottom:1px solid #253e45}
 .history th{position:sticky;top:0;background:#19343d;color:#b6d6d7;font-size:13px}
 .history tr:last-child td{border-bottom:0}
-.history td:nth-child(2){max-width:200px;white-space:normal;overflow-wrap:anywhere}
+.history td:nth-child(3){max-width:200px;white-space:normal;overflow-wrap:anywhere}
 .history td[data-level=none]{color:#91aeb1}
 .history td[data-level=visual]{color:#73ddbc}
 .history td[data-level=soft]{color:#ffce76}
