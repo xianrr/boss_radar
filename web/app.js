@@ -5,6 +5,8 @@ let lastEvent = 0;
 let eventCursorReady = false;
 let loadedSettings = false;
 let currentTracks = [];
+const pulseUntil = new Map();
+let pulseTimer;
 let audioDevicesKey = '';
 let audioSave = Promise.resolve();
 
@@ -22,6 +24,19 @@ function action(fn) { return async (e)=>{if(e) e.preventDefault(); try {await fn
 
 function radar(tracks) {
   currentTracks = tracks;
+  drawRadar();
+  $('track-list').replaceChildren(...(tracks.length?tracks.map(t=>{const el=document.createElement('span');el.className=`track-pill ${t.category}`;el.textContent=`${t.name} · ${t.direction} · ${t.zone} · 接近度 ${Math.round(t.proximity*100)}`;return el;}):[document.createTextNode('暂无目标')]));
+  renderDistanceScale(tracks);
+}
+
+function drawRadar() {
+  const now=performance.now();
+  for(const [id,until] of pulseUntil){
+    if(now>=until || !currentTracks.some(t=>t.id===id))pulseUntil.delete(id);
+  }
+  if(pulseUntil.size && !pulseTimer){
+    pulseTimer=setTimeout(()=>{pulseTimer=null;drawRadar();},100);
+  }
   const c=$('radar'), ctx=c.getContext('2d'), w=c.width, h=c.height;
   ctx.clearRect(0,0,w,h); ctx.lineWidth=1;
   const center={x:w/2,y:12};
@@ -36,16 +51,23 @@ function radar(tracks) {
   ctx.fillText('近',16,center.y+inner*0.7);ctx.fillText('中',16,center.y+(inner+middle)/2);ctx.fillText('远',16,center.y+(middle+outer)/2);
   ctx.fillStyle='#62ddae';ctx.beginPath();ctx.arc(center.x,center.y+8,8,0,Math.PI*2);ctx.fill();
   ctx.fillStyle='#a3c4c5';ctx.fillText('镜头',center.x+13,center.y+12);
-  for(const t of tracks){
+  for(const t of currentTracks){
     const r=outer-Math.max(0,Math.min(1,t.proximity))*278;
     const angle=(t.x-0.5)*1.6;
     const x=center.x+r*Math.sin(angle), y=center.y+r*Math.cos(angle);
     ctx.fillStyle=t.category==='leader'?'#ffae72':t.category==='unknown'?'#d1d9a0':'#5bdbad';
-    ctx.shadowColor=ctx.fillStyle;ctx.shadowBlur=22;ctx.beginPath();ctx.arc(x,y,10,0,Math.PI*2);ctx.fill();ctx.shadowBlur=0;
+    const remaining=pulseUntil.get(t.id)-now;
+    const bright=remaining>0 && remaining%600>300;
+    ctx.save();
+    ctx.globalAlpha=remaining>0 && !bright ? 0.35 : 1;
+    ctx.shadowColor=ctx.fillStyle;
+    ctx.shadowBlur=bright?28:12;
+    ctx.beginPath();
+    ctx.arc(x,y,bright?14:10,0,Math.PI*2);
+    ctx.fill();
+    ctx.restore();
     ctx.fillStyle='#e8f2f2';ctx.font='13px sans-serif';ctx.fillText(t.name,Math.min(w-85,x+15),y+5);
   }
-  $('track-list').replaceChildren(...(tracks.length?tracks.map(t=>{const el=document.createElement('span');el.className=`track-pill ${t.category}`;el.textContent=`${t.name} · ${t.direction} · ${t.zone} · 接近度 ${Math.round(t.proximity*100)}`;return el;}):[document.createTextNode('暂无目标')]));
-  renderDistanceScale(tracks);
 }
 
 function renderDistanceScale(tracks=currentTracks) {
@@ -64,13 +86,12 @@ function renderDistanceScale(tracks=currentTracks) {
 
 function showAlert(ev) {
   const panel=$('radar-panel'), banner=$('alert-banner');
-  panel.classList.remove('flash');void panel.offsetWidth;panel.classList.add('flash');
   panel.dataset.alertZone=ev.zone;
   const direction=ev.direction==='左'?'左侧':ev.direction==='右'?'右侧':'正后方';
   banner.textContent=`${ev.name} · ${direction} · ${ev.zone}区接近`;
   banner.classList.add('visible');
   clearTimeout(banner.timer);
-  banner.timer=setTimeout(()=>{banner.classList.remove('visible');panel.classList.remove('flash');},3000);
+  banner.timer=setTimeout(()=>banner.classList.remove('visible'),3000);
 }
 
 function drawTargetBox(ctx, box, color) {
@@ -223,11 +244,16 @@ async function poll() {
       setSettings(state.settings);
       loadCameras(state.settings.camera_id).catch(err=>toast(err.message));
     }
+    const fresh=eventCursorReady?cam.events.filter(ev=>ev.time>lastEvent):[];
+    for(const ev of fresh){
+      if(ev.track_id!=null)pulseUntil.set(ev.track_id,performance.now()+3000);
+    }
+    if(fresh.length)showAlert(fresh[0]);
+    lastEvent=cam.events[0]?.time||0;
+    eventCursorReady=true;
     radar(cam.tracks);
     drawVideoOverlay(cam.tracks,cam.has_frame);
     const events=$('events');events.replaceChildren(...(cam.events.length?cam.events.map(ev=>{const e=document.createElement('span');e.className='event';e.textContent=`${new Date(ev.time*1000).toLocaleTimeString()} ${ev.name} · ${ev.zone} · ${ev.sound?'声音 + 视觉':'视觉'}`;return e;}):[document.createTextNode('暂无提醒')]));
-    if(!eventCursorReady){lastEvent=cam.events[0]?.time||0;eventCursorReady=true;}
-    else if(cam.events.length && cam.events[0].time>lastEvent){showAlert(cam.events[0]);lastEvent=cam.events[0].time;}
   }catch(err){$('state-text').textContent='连接失败';}
   finally{setTimeout(poll,350);}
 }

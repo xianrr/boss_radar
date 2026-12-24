@@ -458,7 +458,8 @@ class Camera:
         if rule == "off":
             return
         anchor = track.get("head_box") or track["box"]
-        event = {"time": time.time(), "name": p["name"] if p else "未知", "category": category,
+        event = {"time": time.time(), "track_id": track.get("id"),
+                 "name": p["name"] if p else "未知", "category": category,
                  "zone": ["远", "中", "近"][zone], "sound": rule == "sound" and zone >= 1,
                  "direction": "左" if (anchor[0] + anchor[2]) / 1280 < s["left_boundary"] else
                               "右" if (anchor[0] + anchor[2]) / 1280 > s["right_boundary"] else "中"}
