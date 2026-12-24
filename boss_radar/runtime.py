@@ -8,6 +8,10 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+try:
+    from cv2_enumerate_cameras import enumerate_cameras
+except ImportError:
+    enumerate_cameras = None
 
 from .core import DATA, ROOT, FaceEngine, Store
 
@@ -80,7 +84,17 @@ def overlap(a, b):
     return intersection / (area_a + area_b - intersection)
 
 
-def open_capture(index, capture_factory=None, sleeper=time.sleep, attempts=2, warmup_reads=12):
+def camera_devices():
+    if enumerate_cameras is None:
+        return []
+    try:
+        return [{"index": d.index, "id": str(d.path), "name": str(d.name)}
+                for d in enumerate_cameras(cv2.CAP_AVFOUNDATION)]
+    except Exception:
+        return []
+
+
+def open_capture(index, capture_factory=None, sleeper=time.sleep, attempts=2, warmup_reads=12, *, avfoundation_only=False):
     """Open the requested device and wait for its first usable frame.
 
     AVFoundation may report an open camera before frames are available. Keep
@@ -88,7 +102,8 @@ def open_capture(index, capture_factory=None, sleeper=time.sleep, attempts=2, wa
     switch from the Mac camera to a Continuity Camera.
     """
     capture_factory = capture_factory or cv2.VideoCapture
-    backends = [cv2.CAP_AVFOUNDATION, cv2.CAP_ANY] if cv2.videoio_registry.hasBackend(cv2.CAP_AVFOUNDATION) else [cv2.CAP_ANY]
+    backends = [cv2.CAP_AVFOUNDATION] if avfoundation_only else (
+        [cv2.CAP_AVFOUNDATION, cv2.CAP_ANY] if cv2.videoio_registry.hasBackend(cv2.CAP_AVFOUNDATION) else [cv2.CAP_ANY])
     opened_once = False
     for _ in range(attempts):
         for backend in backends:
@@ -115,8 +130,11 @@ class Camera:
     def __init__(self, store: Store, faces: FaceEngine, audio: Audio):
         self.store, self.faces, self.audio = store, faces, audio
         self.lock = threading.RLock()
+        self.control_lock = threading.Lock()
+        self.worker = None
         self.running = False
         self.error = ""
+        self.active_device = None
         self.latest_jpg = None
         self.tracks = {}
         self.events = deque(maxlen=30)
@@ -125,22 +143,47 @@ class Camera:
         self.hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
 
     def start(self):
-        with self.lock:
-            if self.running:
-                return
-            self.running = True
-            self.error = ""
-            self.latest_jpg = None
-        threading.Thread(target=self._run, daemon=True).start()
+        with self.control_lock:
+            with self.lock:
+                if self.running:
+                    return
+                if self.worker is not None and self.worker.is_alive():
+                    raise RuntimeError("旧摄像头尚未关闭，请稍后重试")
+                self.running = True
+                self.error = ""
+                self.latest_jpg = None
+                self.tracks.clear()
+                self.active_device = None
+                self.worker = threading.Thread(target=self._run, daemon=True)
+                self.worker.start()
 
     def stop(self):
+        with self.control_lock:
+            with self.lock:
+                self.running = False
+                self.latest_jpg = None
+                self.tracks.clear()
+                self.active_device = None
+                worker = self.worker
+            if worker and worker.is_alive():
+                worker.join(timeout=12)
+            if worker and worker.is_alive():
+                raise RuntimeError("摄像头关闭超时，请稍后重试")
+
+    def restart(self):
         with self.lock:
-            self.running = False
-            self.latest_jpg = None
+            was_running = self.running
+        if was_running:
+            self.stop()
+            self.start()
+        else:
+            with self.lock:
+                self.error = ""
 
     def status(self):
         with self.lock:
             return {"running": self.running, "error": self.error, "has_frame": self.latest_jpg is not None,
+                    "active_device": self.active_device,
                     "tracks": self._public_tracks(), "events": list(self.events)}
 
     def _public_tracks(self):
@@ -161,13 +204,31 @@ class Camera:
         return result
 
     def _run(self):
-        index = int(self.store.settings()["camera_index"])
-        cap, first_frame, error = open_capture(index)
+        settings = self.store.settings()
+        selected_id = settings["camera_id"]
+        if selected_id:
+            device = next((d for d in camera_devices() if d["id"] == selected_id), None)
+            if device is None:
+                with self.lock:
+                    self.error = "所选摄像头未连接；请重新选择设备"
+                    self.running = False
+                return
+            index = device["index"]
+        else:
+            index = int(settings["camera_index"])
+            device = next((d for d in camera_devices() if d["index"] == index), None)
+        with self.lock:
+            if not self.running:
+                return
+        cap, first_frame, error = open_capture(index, avfoundation_only=bool(selected_id))
         if cap is None:
             with self.lock:
                 self.error = error
                 self.running = False
             return
+        with self.lock:
+            if self.running:
+                self.active_device = device or {"index": index, "id": "", "name": f"编号 {index}"}
         frame_number = 0
         failed_reads = 0
         try:
@@ -207,6 +268,9 @@ class Camera:
             cap.release()
             with self.lock:
                 self.running = False
+                self.latest_jpg = None
+                self.tracks.clear()
+                self.active_device = None
 
     def _process(self, frame):
         # HOG gives early person detection; a visible face can also create a track

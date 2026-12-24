@@ -2,6 +2,7 @@ import tempfile
 import unittest
 import wave
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
@@ -105,6 +106,49 @@ class RadarTests(unittest.TestCase):
         self.assertFalse(client.get("/api/settings").json["mirror"])
         self.assertEqual(client.patch("/api/settings", json={"mirror": "false"}).status_code, 400)
         self.assertEqual(client.post("/api/people", json={"name": "同事", "category": "colleague"}).status_code, 201)
+
+    def test_camera_id_resolves_current_index_and_never_falls_back(self):
+        class NoFaces:
+            ready = False
+        camera = Camera(self.store, NoFaces(), Audio(self.store))
+        self.store.set_settings({"camera_id": "mac-id", "camera_index": 0})
+        devices = [{"index": 0, "id": "phone-id", "name": "Phone"},
+                   {"index": 1, "id": "mac-id", "name": "Mac"}]
+        with patch("boss_radar.runtime.camera_devices", return_value=devices), \
+                patch("boss_radar.runtime.open_capture", return_value=(None, None, "offline")) as capture:
+            camera.running = True
+            camera._run()
+            capture.assert_called_once_with(1, avfoundation_only=True)
+            self.assertFalse(camera.status()["has_frame"])
+        with patch("boss_radar.runtime.camera_devices", return_value=devices[:1]), \
+                patch("boss_radar.runtime.open_capture") as capture:
+            camera.running = True
+            camera._run()
+            capture.assert_not_called()
+            self.assertIn("未连接", camera.status()["error"])
+
+    def test_camera_settings_restart_running_capture(self):
+        class NoFaces:
+            ready = False
+        camera = Camera(self.store, NoFaces(), Audio(self.store))
+        app = create_app(store=self.store, camera=camera)
+        client = app.test_client()
+        devices = [{"index": 1, "id": "mac-id", "name": "Mac"}]
+        with patch("boss_radar.app.camera_devices", return_value=devices), \
+                patch.object(camera, "restart") as restart:
+            response = client.patch("/api/settings", json={"camera_id": "mac-id", "mirror": False})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(self.store.settings()["camera_index"], 1)
+            restart.assert_called_once()
+            self.assertEqual(client.patch("/api/settings", json={"camera_id": "phone-id"}).status_code, 400)
+
+    def test_camera_selection_clears_old_error_when_stopped(self):
+        class NoFaces:
+            ready = False
+        camera = Camera(self.store, NoFaces(), Audio(self.store))
+        camera.error = "摄像头 2 暂时无法打开"
+        camera.restart()
+        self.assertEqual(camera.status()["error"], "")
 
 
 if __name__ == "__main__":

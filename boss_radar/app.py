@@ -12,7 +12,7 @@ import numpy as np
 from flask import Flask, Response, abort, jsonify, request, send_file, send_from_directory
 
 from .core import DATA, ROOT, FaceEngine, Store
-from .runtime import Audio, Camera
+from .runtime import Audio, Camera, camera_devices
 
 
 def create_app(store=None, faces=None, audio=None, camera=None):
@@ -45,13 +45,23 @@ def create_app(store=None, faces=None, audio=None, camera=None):
 
     @app.post("/api/camera/start")
     def start():
-        camera.start()
-        return jsonify({"ok": True})
+        try:
+            camera.start()
+            return jsonify({"ok": True})
+        except RuntimeError as exc:
+            return jsonify({"error": str(exc)}), 409
 
     @app.post("/api/camera/stop")
     def stop():
-        camera.stop()
-        return jsonify({"ok": True})
+        try:
+            camera.stop()
+            return jsonify({"ok": True})
+        except RuntimeError as exc:
+            return jsonify({"error": str(exc)}), 409
+
+    @app.get("/api/cameras")
+    def cameras():
+        return jsonify(camera_devices())
 
     @app.get("/video")
     def video():
@@ -143,7 +153,7 @@ def create_app(store=None, faces=None, audio=None, camera=None):
             return jsonify(store.settings())
         body = request.get_json(silent=True) or {}
         try:
-            editable = {"camera_index", "mirror", "audio_mode", "audio_device", "volume", "far_boundary", "near_boundary",
+            editable = {"camera_index", "camera_id", "mirror", "audio_mode", "audio_device", "volume", "far_boundary", "near_boundary",
                         "left_boundary", "right_boundary", "match_threshold", "unknown_alert", "colleague_alert",
                         "leader_alert", "other_alert"}
             if not set(body) <= editable:
@@ -158,6 +168,13 @@ def create_app(store=None, faces=None, audio=None, camera=None):
                     raise ValueError(f"Invalid {key}")
             if "camera_index" in body and not 0 <= int(body["camera_index"]) <= 10:
                 raise ValueError("Invalid camera index")
+            if "camera_id" in body:
+                if not isinstance(body["camera_id"], str):
+                    raise ValueError("Invalid camera ID")
+                selected_camera = next((d for d in camera_devices() if d["id"] == body["camera_id"]), None)
+                if selected_camera is None:
+                    raise ValueError("所选摄像头已断开，请刷新设备列表")
+                body["camera_index"] = selected_camera["index"]
             if "mirror" in body and not isinstance(body["mirror"], bool):
                 raise ValueError("Invalid mirror setting")
             if "audio_device" in body:
@@ -167,8 +184,10 @@ def create_app(store=None, faces=None, audio=None, camera=None):
             if merged["far_boundary"] >= merged["near_boundary"] or merged["left_boundary"] >= merged["right_boundary"]:
                 raise ValueError("Boundary order is invalid")
             store.set_settings(body)
+            if "camera_id" in body:
+                camera.restart()
             return jsonify(store.settings())
-        except (ValueError, TypeError) as exc:
+        except (ValueError, TypeError, RuntimeError) as exc:
             return jsonify({"error": str(exc)}), 400
 
     @app.get("/api/audio/devices")

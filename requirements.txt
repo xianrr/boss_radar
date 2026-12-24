@@ -1,5 +1,6 @@
 Flask>=3.0,<4
 numpy>=1.26
 opencv-contrib-python>=4.10,<5
+cv2-enumerate-cameras>=1.4,<2; sys_platform == "darwin"
 sounddevice>=0.5,<1
 
