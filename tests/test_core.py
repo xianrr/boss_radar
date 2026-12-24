@@ -8,7 +8,7 @@ import numpy as np
 
 from boss_radar.app import create_app
 from boss_radar.core import ROOT, Store
-from boss_radar.runtime import Audio, Camera, open_capture
+from boss_radar.runtime import Audio, Camera, open_capture, proximity_from_detection, proximity_zone
 
 
 class RadarTests(unittest.TestCase):
@@ -41,11 +41,12 @@ class RadarTests(unittest.TestCase):
         audio = FakeAudio()
         camera = Camera(self.store, NoFaces(), audio)
         person_id = self.store.add_person("领导", "leader")
-        track = {"person_id": person_id, "box": [100, 50, 200, 300], "alert_zone": -1, "alert_identity": None}
+        track = {"person_id": person_id, "box": [100, 50, 200, 300], "proximity": 0.62,
+                 "alert_zone": -1, "alert_identity": None}
         camera._alert(track)
         camera._alert(track)
         self.assertEqual(audio.levels, ["soft"])
-        track["box"][3] = 450
+        track["proximity"] = 0.9
         camera._alert(track)
         self.assertEqual(audio.levels, ["soft", "urgent"])
         self.assertEqual(len(camera.events), 2)
@@ -59,7 +60,8 @@ class RadarTests(unittest.TestCase):
         audio = FakeAudio()
         camera = Camera(self.store, NoFaces(), audio)
         person_id = self.store.add_person("领导", "leader")
-        track = {"person_id": None, "box": [100, 50, 200, 450], "alert_zone": -1, "alert_identity": None}
+        track = {"person_id": None, "box": [100, 50, 200, 450], "proximity": 0.9,
+                 "alert_zone": -1, "alert_identity": None}
         camera._alert(track)
         track["person_id"] = person_id
         camera._alert(track)
@@ -80,12 +82,88 @@ class RadarTests(unittest.TestCase):
         person_id = response.json["id"]
         self.assertEqual(self.store.person(person_id)["category"], "self")
         self.assertEqual(client.get("/api/settings").json["self_alert"], "off")
-        track = {"person_id": person_id, "box": [100, 50, 200, 450], "alert_zone": -1, "alert_identity": None}
+        track = {"person_id": person_id, "box": [100, 50, 200, 450], "proximity": 0.9,
+                 "alert_zone": -1, "alert_identity": None}
         camera._alert(track)
         self.assertEqual(list(camera.events), [])
         self.assertEqual(audio.levels, [])
         self.assertEqual(client.patch(f"/api/people/{person_id}", json={"category": "colleague"}).status_code, 200)
         self.assertEqual(self.store.person(person_id)["category"], "colleague")
+
+    def test_distance_uses_observed_size_instead_of_inferred_box_bottom(self):
+        settings = self.store.settings()
+        far_face = {"box": [10, 10, 250, 480], "face": np.array([100, 100, 48, 48])}
+        near_face = {"box": [10, 10, 250, 480], "face": np.array([100, 100, 145, 145])}
+        self.assertEqual(proximity_zone(proximity_from_detection(far_face), settings), 0)
+        self.assertEqual(proximity_zone(proximity_from_detection(near_face), settings), 2)
+        self.assertEqual(proximity_zone(proximity_from_detection({"box": [0, 0, 100, 230], "face": None}), settings), 1)
+        back_head = {"box": [10, 10, 250, 480], "body_box": None,
+                     "head_box": [100, 390, 146, 455], "face": None}
+        self.assertEqual(proximity_zone(proximity_from_detection(back_head), settings), 0)
+
+    def test_head_and_body_boxes_remain_distinct(self):
+        class NoFaces:
+            ready = False
+            def detect(self, frame): return []
+        class Heads:
+            ready = True
+            def detect(self, frame): return [[105, 35, 165, 105]]
+        class Hog:
+            def detectMultiScale(self, frame, **kwargs):
+                return np.array([[40, 10, 80, 200]]), None
+        camera = Camera(self.store, NoFaces(), Audio(self.store), Heads())
+        camera.hog = Hog()
+        camera._process(np.zeros((480, 640, 3), dtype=np.uint8))
+        self.assertEqual(camera.status()["tracks"], [])
+        camera._process(np.zeros((480, 640, 3), dtype=np.uint8))
+        tracks = camera.status()["tracks"]
+        self.assertEqual(len(tracks), 1)
+        self.assertEqual(tracks[0]["body_box"], [80, 20, 240, 420])
+        self.assertEqual(tracks[0]["head_box"], [105, 35, 165, 105])
+        self.assertEqual(tracks[0]["zone"], "远")
+        self.assertEqual(tracks[0]["name"], "未知")
+
+    def test_head_without_body_is_tracked(self):
+        class NoFaces:
+            ready = False
+            def detect(self, frame): return []
+        class Heads:
+            ready = True
+            def detect(self, frame): return [[300, 100, 410, 210]]
+        class Hog:
+            def detectMultiScale(self, frame, **kwargs): return np.empty((0, 4)), None
+        camera = Camera(self.store, NoFaces(), Audio(self.store), Heads())
+        camera.hog = Hog()
+        camera._process(np.zeros((480, 640, 3), dtype=np.uint8))
+        camera._process(np.zeros((480, 640, 3), dtype=np.uint8))
+        tracks = camera.status()["tracks"]
+        self.assertEqual(len(tracks), 1)
+        self.assertIsNone(tracks[0]["body_box"])
+        self.assertEqual(tracks[0]["head_box"], [300, 100, 410, 210])
+        self.assertEqual(tracks[0]["zone"], "中")
+
+    def test_recognized_face_labels_the_head_track(self):
+        person_id = self.store.add_person("测试人员", "colleague")
+        class Faces:
+            ready = True
+            def detect(self, frame): return [np.array([110, 115, 60, 60])]
+            def embedding(self, frame, face):
+                return np.zeros((112, 112, 3), dtype=np.uint8), np.zeros(128, dtype=np.float32)
+            def best_match(self, vector, samples, threshold): return person_id, 0.82
+        class Heads:
+            ready = True
+            def detect(self, frame): return [[100, 100, 180, 190]]
+        class Hog:
+            def detectMultiScale(self, frame, **kwargs): return np.empty((0, 4)), None
+        camera = Camera(self.store, Faces(), Audio(self.store), Heads())
+        camera.hog = Hog()
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        for _ in range(3):
+            camera._process(frame)
+        tracks = camera.status()["tracks"]
+        self.assertEqual(len(tracks), 1)
+        self.assertEqual(tracks[0]["name"], "测试人员")
+        self.assertEqual(tracks[0]["head_box"], [100, 100, 180, 190])
 
     def test_audio_does_not_switch_to_another_device(self):
         class FakeAudio(Audio):

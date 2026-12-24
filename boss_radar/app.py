@@ -41,6 +41,7 @@ def create_app(store=None, faces=None, audio=None, camera=None):
     @app.get("/api/status")
     def status():
         return jsonify({"camera": camera.status(), "models_ready": faces.ready,
+                        "head_model_ready": camera.heads.ready,
                         "audio": audio.status(), "settings": store.settings()})
 
     @app.post("/api/camera/start")

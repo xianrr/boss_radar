@@ -2,7 +2,9 @@ const $ = (id) => document.getElementById(id);
 const categoryNames = {self: '自己', leader: '领导', colleague: '同事', other: '其他', unknown: '未知'};
 let people = [];
 let lastEvent = 0;
+let eventCursorReady = false;
 let loadedSettings = false;
+let currentTracks = [];
 
 async function api(path, method='GET', body=null) {
   const options = {method};
@@ -17,28 +19,83 @@ function toast(message) { const el=$('toast'); el.textContent=message; el.style.
 function action(fn) { return async (e)=>{if(e) e.preventDefault(); try {await fn(e);} catch(err){toast(err.message);} }; }
 
 function radar(tracks) {
+  currentTracks = tracks;
   const c=$('radar'), ctx=c.getContext('2d'), w=c.width, h=c.height;
   ctx.clearRect(0,0,w,h); ctx.lineWidth=1;
-  const center={x:w/2,y:h+5};
-  [110,215,320].forEach((r,i)=>{ctx.beginPath();ctx.arc(center.x,center.y,r,Math.PI,2*Math.PI);ctx.strokeStyle=i===2?'#527277':'#34555c';ctx.stroke();});
-  [-0.8,0,0.8].forEach(a=>{ctx.beginPath();ctx.moveTo(center.x,center.y);ctx.lineTo(center.x+330*Math.sin(a),center.y-330*Math.cos(a));ctx.strokeStyle='#31515a';ctx.stroke();});
-  ctx.fillStyle='#a3c4c5';ctx.font='13px sans-serif';ctx.fillText('远',14,34);ctx.fillText('中',14,140);ctx.fillText('近',14,245);
-  ctx.fillStyle='#62ddae';ctx.beginPath();ctx.arc(center.x,h-12,8,0,Math.PI*2);ctx.fill();
+  const center={x:w/2,y:12};
+  const far=Number($('far-boundary').value)||0.48, near=Number($('near-boundary').value)||0.78;
+  const outer=310, middle=outer-far*250, inner=outer-near*250;
+  [[outer,'#244149'],[middle,'#1d5552'],[inner,'#68452f']].forEach(([r,color])=>{
+    ctx.beginPath();ctx.arc(center.x,center.y,r,0,Math.PI);ctx.closePath();ctx.fillStyle=color;ctx.fill();
+    ctx.strokeStyle='#5b8586';ctx.stroke();
+  });
+  [-0.8,0,0.8].forEach(a=>{ctx.beginPath();ctx.moveTo(center.x,center.y);ctx.lineTo(center.x+outer*Math.sin(a),center.y+outer*Math.cos(a));ctx.strokeStyle='#4a7578';ctx.stroke();});
+  ctx.fillStyle='#c9dcda';ctx.font='13px sans-serif';
+  ctx.fillText('近',16,center.y+inner*0.7);ctx.fillText('中',16,center.y+(inner+middle)/2);ctx.fillText('远',16,center.y+(middle+outer)/2);
+  ctx.fillStyle='#62ddae';ctx.beginPath();ctx.arc(center.x,center.y+8,8,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle='#a3c4c5';ctx.fillText('镜头',center.x+13,center.y+12);
   for(const t of tracks){
-    const r=t.zone==='近'?85:t.zone==='中'?185:290;
-    const x=center.x+(t.x-0.5)*r*1.7, y=center.y-r;
+    const r=outer-Math.max(0,Math.min(1,t.proximity))*250;
+    const x=center.x+(t.x-0.5)*r*1.7, y=center.y+r;
     ctx.fillStyle=t.category==='leader'?'#ffae72':t.category==='unknown'?'#d1d9a0':'#5bdbad';
-    ctx.shadowColor=ctx.fillStyle;ctx.shadowBlur=18;ctx.beginPath();ctx.arc(x,y,8,0,Math.PI*2);ctx.fill();ctx.shadowBlur=0;
-    ctx.fillStyle='#e8f2f2';ctx.font='13px sans-serif';ctx.fillText(t.name,x+13,y+5);
+    ctx.shadowColor=ctx.fillStyle;ctx.shadowBlur=22;ctx.beginPath();ctx.arc(x,y,10,0,Math.PI*2);ctx.fill();ctx.shadowBlur=0;
+    ctx.fillStyle='#e8f2f2';ctx.font='13px sans-serif';ctx.fillText(t.name,Math.min(w-85,x+15),y+5);
   }
-  $('track-list').replaceChildren(...(tracks.length?tracks.map(t=>{const el=document.createElement('span');el.className=`track-pill ${t.category}`;el.textContent=`${t.name} · ${t.direction} · ${t.zone}`;return el;}):[document.createTextNode('暂无目标')]));
+  $('track-list').replaceChildren(...(tracks.length?tracks.map(t=>{const el=document.createElement('span');el.className=`track-pill ${t.category}`;el.textContent=`${t.name} · ${t.direction} · ${t.zone} · 接近度 ${Math.round(t.proximity*100)}`;return el;}):[document.createTextNode('暂无目标')]));
+  renderDistanceScale(tracks);
+}
+
+function renderDistanceScale(tracks=currentTracks) {
+  const far=Number($('far-boundary').value)||0.48, near=Number($('near-boundary').value)||0.78;
+  $('far-band').style.width=`${far*100}%`;
+  $('middle-band').style.width=`${(near-far)*100}%`;
+  $('near-band').style.width=`${(1-near)*100}%`;
+  $('far-value').textContent=`${Math.round(far*100)} / 100`;
+  $('near-value').textContent=`${Math.round(near*100)} / 100`;
+  const closest=tracks.reduce((best,t)=>!best||t.proximity>best.proximity?t:best,null);
+  $('distance-marker').style.display=closest?'block':'none';
+  if(closest){$('distance-marker').style.left=`${closest.proximity*100}%`;}
+  $('distance-current').textContent=closest?`当前最近目标：${closest.name} · 接近度 ${Math.round(closest.proximity*100)} / 100 · ${closest.zone}区`:'等待检测目标';
+}
+
+function showAlert(ev) {
+  const panel=$('radar-panel'), banner=$('alert-banner');
+  panel.classList.remove('flash');void panel.offsetWidth;panel.classList.add('flash');
+  panel.dataset.alertZone=ev.zone;
+  const direction=ev.direction==='左'?'左侧':ev.direction==='右'?'右侧':'正后方';
+  banner.textContent=`${ev.name} · ${direction} · ${ev.zone}区接近`;
+  banner.classList.add('visible');
+  clearTimeout(banner.timer);
+  banner.timer=setTimeout(()=>{banner.classList.remove('visible');panel.classList.remove('flash');},3000);
+}
+
+function drawVideoOverlay(tracks, ready) {
+  const c=$('video-overlay'),ctx=c.getContext('2d');
+  ctx.clearRect(0,0,c.width,c.height);
+  if(!ready)return;
+  for(const t of tracks){
+    for(const [box,color] of [[t.body_box,'#65df9f'],[t.head_box,'#69caff']]){
+      if(!box)continue;
+      ctx.strokeStyle=color;ctx.lineWidth=1.5;
+      ctx.strokeRect(box[0],box[1],box[2]-box[0],box[3]-box[1]);
+    }
+    const box=t.head_box||t.body_box;
+    if(!box)continue;
+    const label=t.name||'未知';
+    ctx.font='15px sans-serif';
+    const width=Math.min(220,ctx.measureText(label).width+14);
+    const x=Math.max(0,Math.min(c.width-width,box[0]));
+    const y=box[1]>=24?box[1]-24:box[1]+3;
+    ctx.fillStyle='rgba(5,22,27,.88)';ctx.fillRect(x,y,width,22);
+    ctx.fillStyle=t.name==='未知'?'#ffe9ac':'#e9fcf4';ctx.fillText(label,x+7,y+16,width-14);
+  }
 }
 
 function setSettings(s) {
   $('mirror').checked=s.mirror;
   for(const key of ['self','leader','colleague','unknown','other']) $(key+'-alert').value=s[key+'_alert'];
   $('far-boundary').value=s.far_boundary;$('near-boundary').value=s.near_boundary;
-  $('far-value').value=Math.round(s.far_boundary*100)+'%';$('near-value').value=Math.round(s.near_boundary*100)+'%';
+  renderDistanceScale();
   $('audio-mode').value=s.audio_mode;$('audio-device').value=String(s.audio_device);$('volume').value=s.volume;
 }
 async function loadCameras(configuredId='') {
@@ -96,11 +153,14 @@ async function poll() {
     if(cam.has_frame)$('video').dataset.ready='1';
     else delete $('video').dataset.ready;
     $('model-state').textContent=state.models_ready?'人脸模型已就绪':'人脸模型缺失';
+    $('head-model-state').textContent=state.head_model_ready?'':'头部模型缺失（请运行下载脚本）';
     $('audio-state').textContent=state.audio.error || (state.audio.ready?'音频设备就绪':'所选音频设备不可用');
     if(!loadedSettings){loadedSettings=true;await loadDevices();setSettings(state.settings);await loadCameras(state.settings.camera_id);}
     radar(cam.tracks);
+    drawVideoOverlay(cam.tracks,cam.has_frame);
     const events=$('events');events.replaceChildren(...(cam.events.length?cam.events.map(ev=>{const e=document.createElement('span');e.className='event';e.textContent=`${new Date(ev.time*1000).toLocaleTimeString()} ${ev.name} · ${ev.zone} · ${ev.sound?'声音 + 视觉':'视觉'}`;return e;}):[document.createTextNode('暂无提醒')]));
-    if(cam.events.length && cam.events[0].time>lastEvent){if(lastEvent)$('radar-panel').classList.remove('flash');void $('radar-panel').offsetWidth;$('radar-panel').classList.add('flash');lastEvent=cam.events[0].time;}
+    if(!eventCursorReady){lastEvent=cam.events[0]?.time||0;eventCursorReady=true;}
+    else if(cam.events.length && cam.events[0].time>lastEvent){showAlert(cam.events[0]);lastEvent=cam.events[0].time;}
   }catch(err){$('state-text').textContent='连接失败';}
 }
 
@@ -115,5 +175,12 @@ for(const level of ['soft','urgent']){
   $(level+'-file').onchange=action(async()=>{const file=$(level+'-file').files[0];if(!file)return;const data=new FormData();data.append('file',file);await api(`/api/audio/upload/${level}`,'POST',data);toast('提示音已上传');});
   $(level+'-test').onclick=action(async()=>{await api(`/api/audio/test/${level}`,'POST');toast('正在试听');});
 }
-for(const key of ['far','near'])$(key+'-boundary').oninput=()=>$(`${key}-value`).value=Math.round(Number($(`${key}-boundary`).value)*100)+'%';
+for(const key of ['far','near'])$(key+'-boundary').oninput=()=>{
+  const far=$('far-boundary'),near=$('near-boundary');
+  if(Number(far.value)>=Number(near.value)-0.04){
+    if(key==='far')far.value=(Number(near.value)-0.04).toFixed(2);
+    else near.value=(Number(far.value)+0.04).toFixed(2);
+  }
+  radar(currentTracks);
+};
 loadPeople().then(loadPending).catch(err=>toast(err.message));poll();setInterval(poll,650);setInterval(()=>loadPeople().then(loadPending).catch(()=>{}),10000);

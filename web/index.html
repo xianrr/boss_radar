@@ -15,11 +15,13 @@
     <section class="top-grid">
       <article class="panel video-panel">
         <div class="panel-title"><h2>实时后视</h2><div><button id="camera-start">启动摄像头</button><button id="camera-stop" class="ghost">停止</button></div></div>
-        <div class="video-wrap"><img id="video" src="/video" alt="实时摄像头画面"><div id="video-placeholder">等待摄像头画面</div></div>
+        <div class="video-wrap"><img id="video" src="/video" alt="实时摄像头画面"><canvas id="video-overlay" width="640" height="480" aria-label="人体与头部检测框"></canvas><div id="video-placeholder">等待摄像头画面</div></div>
+        <div class="box-legend"><span class="legend-body">人体</span><span class="legend-head">头部</span><span id="head-model-state" class="subtle"></span></div>
         <div class="camera-row"><label>摄像头 <select id="camera-device"><option value="">正在搜索设备</option></select></label><button id="camera-refresh" class="ghost">刷新设备</button><label><input id="mirror" type="checkbox" checked>水平镜像</label><button id="camera-save" class="ghost">应用画面设置</button><span id="camera-active" class="subtle"></span><span id="camera-error"></span></div>
       </article>
       <article class="panel radar-panel" id="radar-panel">
         <div class="panel-title"><h2>接近雷达</h2><span class="subtle">方向与远近为估计值</span></div>
+        <div id="alert-banner" class="alert-banner" role="status" aria-live="polite"></div>
         <canvas id="radar" width="520" height="360" aria-label="接近雷达图"></canvas>
         <div id="track-list" class="track-list">暂无目标</div>
       </article>
@@ -48,8 +50,20 @@
           <label>同事 <select id="colleague-alert"><option value="visual">仅视觉</option><option value="sound">视觉 + 声音</option><option value="off">关闭</option></select></label>
           <label>未知 <select id="unknown-alert"><option value="visual">仅视觉</option><option value="sound">视觉 + 声音</option><option value="off">关闭</option></select></label>
           <label>其他 <select id="other-alert"><option value="visual">仅视觉</option><option value="sound">视觉 + 声音</option><option value="off">关闭</option></select></label>
-          <label>中区起点 <input id="far-boundary" type="range" min="0.1" max="0.8" step="0.01"><output id="far-value"></output></label>
-          <label>近区起点 <input id="near-boundary" type="range" min="0.2" max="0.98" step="0.01"><output id="near-value"></output></label>
+        </div>
+        <div class="distance-config">
+          <strong>距离分区</strong>
+          <p class="hint">让目标站在中区或近区边界，参考实时标记拖动起点。接近度表示目标在画面中的相对大小，不是实际米数。</p>
+          <div class="distance-scale" aria-label="接近度分区示意">
+            <span id="far-band" class="far-band">远</span><span id="middle-band" class="middle-band">中</span><span id="near-band" class="near-band">近</span>
+            <i id="distance-marker" class="distance-marker"></i>
+          </div>
+          <div class="distance-axis"><span>远离镜头 · 0</span><span>靠近镜头 · 100</span></div>
+          <p id="distance-current" class="hint">等待检测目标</p>
+          <div class="distance-sliders">
+            <label><span class="distance-slider-title">中区起点 <output id="far-value"></output></span><input id="far-boundary" type="range" min="0.1" max="0.8" step="0.01"></label>
+            <label><span class="distance-slider-title">近区起点 <output id="near-value"></output></span><input id="near-boundary" type="range" min="0.2" max="0.98" step="0.01"></label>
+          </div>
         </div>
         <button id="save-rules">保存规则</button>
       </article>

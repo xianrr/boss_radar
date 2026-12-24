@@ -13,7 +13,7 @@ try:
 except ImportError:
     enumerate_cameras = None
 
-from .core import DATA, ROOT, FaceEngine, Store
+from .core import DATA, ROOT, FaceEngine, HeadEngine, Store
 
 try:
     import sounddevice as sd
@@ -84,6 +84,44 @@ def overlap(a, b):
     return intersection / (area_a + area_b - intersection)
 
 
+def proximity_from_detection(detection):
+    """Relative closeness from a real detected face or body, never an inferred display box."""
+    face = detection["face"]
+    if face is not None:
+        return min(1.0, max(0.0, float(face[2]) / 160.0))
+    head = detection.get("head_box")
+    if head is not None:
+        return min(1.0, max(0.0, float(head[2] - head[0]) / 185.0))
+    x1, y1, x2, y2 = detection["box"]
+    return min(1.0, max(0.0, float(y2 - y1) / 420.0))
+
+
+def proximity_zone(proximity, settings):
+    if proximity >= settings["near_boundary"]:
+        return 2
+    if proximity >= settings["far_boundary"]:
+        return 1
+    return 0
+
+
+def head_in_body(head, body):
+    x = (head[0] + head[2]) / 2
+    y = (head[1] + head[3]) / 2
+    return body[0] <= x <= body[2] and body[1] - 20 <= y <= body[1] + (body[3] - body[1]) * 0.48
+
+
+def detection_overlap(detection, track):
+    score = overlap(detection["box"], track["box"])
+    head, prior_head = detection.get("head_box"), track.get("head_box")
+    if head is not None and prior_head is not None:
+        score = max(score, overlap(head, prior_head))
+    if head is not None and track.get("body_box") is not None and head_in_body(head, track["body_box"]):
+        score = max(score, 0.25)
+    if prior_head is not None and detection.get("body_box") is not None and head_in_body(prior_head, detection["body_box"]):
+        score = max(score, 0.25)
+    return score
+
+
 def camera_devices():
     if enumerate_cameras is None:
         return []
@@ -127,8 +165,9 @@ def open_capture(index, capture_factory=None, sleeper=time.sleep, attempts=2, wa
 
 
 class Camera:
-    def __init__(self, store: Store, faces: FaceEngine, audio: Audio):
+    def __init__(self, store: Store, faces: FaceEngine, audio: Audio, heads: HeadEngine | None = None):
         self.store, self.faces, self.audio = store, faces, audio
+        self.heads = heads or HeadEngine()
         self.lock = threading.RLock()
         self.control_lock = threading.Lock()
         self.worker = None
@@ -191,14 +230,15 @@ class Camera:
         s = self.store.settings()
         result = []
         for t in self.tracks.values():
-            if now - t["last"] > 2:
+            if now - t["last"] > 2 or t.get("observations", 2) < 2:
                 continue
             x = (t["box"][0] + t["box"][2]) / 2 / 640
-            y = t["box"][3] / 480
+            proximity = t["proximity"]
             direction = "左" if x < s["left_boundary"] else "右" if x > s["right_boundary"] else "中"
-            zone = "近" if y >= s["near_boundary"] else "中" if y >= s["far_boundary"] else "远"
+            zone = ["远", "中", "近"][proximity_zone(proximity, s)]
             p = self.store.person(t["person_id"]) if t["person_id"] else None
-            result.append({"id": t["id"], "x": x, "y": y, "direction": direction, "zone": zone,
+            result.append({"id": t["id"], "x": x, "proximity": round(proximity, 3), "direction": direction, "zone": zone,
+                           "body_box": t.get("body_box"), "head_box": t.get("head_box"),
                            "name": p["name"] if p else "未知", "category": p["category"] if p else "unknown",
                            "confidence": round(t["score"], 3)})
         return result
@@ -253,10 +293,6 @@ class Camera:
                 with self.lock:
                     if frame_number % 5 == 0:
                         self._process(frame)
-                    for t in list(self.tracks.values()):
-                        if time.monotonic() - t["last"] < 2:
-                            x1, y1, x2, y2 = [int(v) for v in t["box"]]
-                            cv2.rectangle(frame, (x1, y1), (x2, y2), (50, 220, 160), 2)
                 ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 76])
                 if ok:
                     with self.lock:
@@ -279,31 +315,53 @@ class Camera:
         boxes, _ = self.hog.detectMultiScale(small, winStride=(8, 8), padding=(4, 4), scale=1.07)
         bodies = [[int(2*x), int(2*y), int(2*(x+w)), int(2*(y+h))] for x, y, w, h in boxes]
         face_rows = self.faces.detect(frame)
-        detections = [{"box": b, "face": None} for b in bodies]
+        detections = [{"box": b, "body_box": b, "head_box": None, "face": None} for b in bodies]
+        for head in self.heads.detect(frame):
+            match = next((d for d in detections if d["body_box"] is not None and d["head_box"] is None
+                          and head_in_body(head, d["body_box"])), None)
+            if match is None:
+                detections.append({"box": head, "body_box": None, "head_box": head, "face": None})
+            else:
+                match["head_box"] = head
         for face in face_rows:
             x, y, w, h = [float(v) for v in face[:4]]
             cx, cy = x + w/2, y + h/2
-            match = next((d for d in detections if d["box"][0] <= cx <= d["box"][2] and d["box"][1] <= cy <= d["box"][3]), None)
+            face_box = [int(x), int(y), int(x+w), int(y+h)]
+            match = next((d for d in detections if d["face"] is None and d["head_box"] is not None
+                          and overlap(face_box, d["head_box"]) >= 0.15), None)
             if match is None:
-                match = {"box": [max(0, x-w), max(0, y-h/3), min(640, x+2*w), min(480, y+5*h)], "face": None}
+                match = next((d for d in detections if d["face"] is None and d["body_box"] is not None
+                              and d["body_box"][0] <= cx <= d["body_box"][2]
+                              and d["body_box"][1] <= cy <= d["body_box"][3]), None)
+            if match is None:
+                match = {"box": face_box, "body_box": None, "head_box": face_box, "face": None}
                 detections.append(match)
+            elif match["head_box"] is None:
+                match["head_box"] = face_box
             match["face"] = face
         samples = self.store.face_samples() if face_rows else []
         used = set()
         now = time.monotonic()
         for d in detections:
-            candidates = [(overlap(d["box"], t["box"]), key) for key, t in self.tracks.items() if key not in used and now - t["last"] < 2]
+            candidates = [(detection_overlap(d, t), key) for key, t in self.tracks.items() if key not in used and now - t["last"] < 2]
             score, key = max(candidates, default=(0, None))
             if score < 0.18:
                 key = self.next_id
                 self.next_id += 1
-                self.tracks[key] = {"id": key, "box": d["box"], "last": now, "seen": 0,
+                self.tracks[key] = {"id": key, "box": d["box"], "body_box": d["body_box"],
+                                    "head_box": d["head_box"], "last": now, "seen": 0,
+                                    "observations": 0,
                                     "person_id": None, "score": 0, "votes": deque(maxlen=5),
+                                    "proximity": proximity_from_detection(d),
                                     "alert_zone": -1, "alert_identity": None,
                                     "pending_saved": False, "first": now}
             t = self.tracks[key]
             used.add(key)
-            t["box"], t["last"] = d["box"], now
+            t["box"], t["body_box"], t["head_box"], t["last"] = d["box"], d["body_box"], d["head_box"], now
+            t["observations"] += 1
+            measured = proximity_from_detection(d)
+            alpha = 0.5 if measured > t["proximity"] else 0.25
+            t["proximity"] += alpha * (measured - t["proximity"])
             if d["face"] is not None:
                 crop, vector = self.faces.embedding(frame, d["face"])
                 person_id, confidence = self.faces.best_match(vector, samples, float(self.store.settings()["match_threshold"]))
@@ -322,9 +380,10 @@ class Camera:
                 del self.tracks[key]
 
     def _alert(self, track):
+        if track.get("observations", 2) < 2:
+            return
         s = self.store.settings()
-        y = track["box"][3] / 480
-        zone = 2 if y >= s["near_boundary"] else 1 if y >= s["far_boundary"] else 0
+        zone = proximity_zone(track["proximity"], s)
         identity = track["person_id"] or "unknown"
         if zone < track["alert_zone"] or (zone == track["alert_zone"] and identity == track.get("alert_identity")):
             return
@@ -336,7 +395,9 @@ class Camera:
         if rule == "off":
             return
         event = {"time": time.time(), "name": p["name"] if p else "未知", "category": category,
-                 "zone": ["远", "中", "近"][zone], "sound": rule == "sound" and zone >= 1}
+                 "zone": ["远", "中", "近"][zone], "sound": rule == "sound" and zone >= 1,
+                 "direction": "左" if (track["box"][0] + track["box"][2]) / 1280 < s["left_boundary"] else
+                              "右" if (track["box"][0] + track["box"][2]) / 1280 > s["right_boundary"] else "中"}
         with self.lock:
             self.events.appendleft(event)
         if event["sound"]:

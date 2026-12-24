@@ -12,6 +12,10 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+try:
+    import onnxruntime as ort
+except ImportError:
+    ort = None
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -19,6 +23,7 @@ DATA = ROOT / "data"
 MODELS = ROOT / "models"
 FACE_MODEL = MODELS / "face_detection_yunet_2023mar.onnx"
 MATCH_MODEL = MODELS / "face_recognition_sface_2021dec.onnx"
+HEAD_MODEL = MODELS / "head_detector_small_quantized.onnx"
 DEFAULT_SETTINGS = {
     "camera_index": 0,
     "camera_id": "",
@@ -191,6 +196,48 @@ class Store:
             ids = [r[0] for r in db.execute("SELECT id FROM pending WHERE last_seen<?", (time.time() - days * 86400,))]
         for item_id in ids:
             self.delete_pending(item_id)
+
+
+class HeadEngine:
+    def __init__(self):
+        self.ready = ort is not None and HEAD_MODEL.exists() and HEAD_MODEL.stat().st_size > 1_000_000
+        self.session = None
+        self.error = ""
+
+    def detect(self, frame):
+        if not self.ready:
+            return []
+        try:
+            if self.session is None:
+                options = ort.SessionOptions()
+                options.intra_op_num_threads = 2
+                self.session = ort.InferenceSession(str(HEAD_MODEL), sess_options=options,
+                                                    providers=["CPUExecutionProvider"])
+            h, w = frame.shape[:2]
+            rgb = cv2.cvtColor(cv2.resize(frame, (640, 640)), cv2.COLOR_BGR2RGB)
+            tensor = (rgb.astype(np.float32) / 255).transpose(2, 0, 1)[None]
+            scores, boxes = self.session.run(None, {"pixel_values": tensor})
+            rects, confidences = [], []
+            for score, (cx, cy, bw, bh) in zip(scores[0, :, 0], boxes[0]):
+                if score < 0.4:
+                    continue
+                x1 = max(0, min(w, int((cx - bw / 2) * w)))
+                y1 = max(0, min(h, int((cy - bh / 2) * h)))
+                x2 = max(0, min(w, int((cx + bw / 2) * w)))
+                y2 = max(0, min(h, int((cy + bh / 2) * h)))
+                if x2 - x1 < 12 or y2 - y1 < 12:
+                    continue
+                rects.append([x1, y1, x2 - x1, y2 - y1])
+                confidences.append(float(score))
+            if not rects:
+                return []
+            indices = cv2.dnn.NMSBoxes(rects, confidences, 0.4, 0.4)
+            return [[rects[i][0], rects[i][1], rects[i][0] + rects[i][2], rects[i][1] + rects[i][3]]
+                    for i in np.asarray(indices).reshape(-1)]
+        except Exception as exc:
+            self.error = str(exc)
+            self.ready = False
+            return []
 
 
 class FaceEngine:
