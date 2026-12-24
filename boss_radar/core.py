@@ -1,0 +1,230 @@
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+import time
+import uuid
+from collections import deque
+from contextlib import contextmanager
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = ROOT / "data"
+MODELS = ROOT / "models"
+FACE_MODEL = MODELS / "face_detection_yunet_2023mar.onnx"
+MATCH_MODEL = MODELS / "face_recognition_sface_2021dec.onnx"
+DEFAULT_SETTINGS = {
+    "camera_index": 0,
+    "audio_mode": "off",  # off, headphones, speaker
+    "audio_device": "",
+    "audio_device_name": "",
+    "audio_soft_file": "",
+    "audio_urgent_file": "",
+    "volume": 0.5,
+    "far_boundary": 0.48,
+    "near_boundary": 0.78,
+    "left_boundary": 0.36,
+    "right_boundary": 0.64,
+    "match_threshold": 0.48,
+    "unknown_alert": "visual",
+    "colleague_alert": "visual",
+    "leader_alert": "sound",
+    "other_alert": "visual",
+}
+
+
+class Store:
+    def __init__(self, root: Path = DATA):
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+        (self.root / "faces").mkdir(exist_ok=True)
+        (self.root / "pending").mkdir(exist_ok=True)
+        self.db = self.root / "radar.sqlite3"
+        self.lock = threading.RLock()
+        with self._connect() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS people (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL,
+                    priority INTEGER NOT NULL DEFAULT 1, enabled INTEGER NOT NULL DEFAULT 1,
+                    created_at REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS faces (
+                    id TEXT PRIMARY KEY, person_id TEXT NOT NULL, file TEXT NOT NULL,
+                    embedding TEXT NOT NULL, created_at REAL NOT NULL,
+                    FOREIGN KEY(person_id) REFERENCES people(id) ON DELETE CASCADE);
+                CREATE TABLE IF NOT EXISTS pending (
+                    id TEXT PRIMARY KEY, file TEXT NOT NULL, embedding TEXT NOT NULL,
+                    first_seen REAL NOT NULL, last_seen REAL NOT NULL, seen_count INTEGER NOT NULL DEFAULT 1);
+                CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            """)
+
+    @contextmanager
+    def _connect(self):
+        db = sqlite3.connect(self.db, timeout=5)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def settings(self):
+        with self.lock, self._connect() as db:
+            result = dict(DEFAULT_SETTINGS)
+            result.update({r["key"]: json.loads(r["value"]) for r in db.execute("SELECT * FROM settings")})
+            return result
+
+    def set_settings(self, values):
+        allowed = set(DEFAULT_SETTINGS)
+        with self.lock, self._connect() as db:
+            for key, value in values.items():
+                if key not in allowed:
+                    raise ValueError(f"Unknown setting: {key}")
+                db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (key, json.dumps(value)))
+
+    def people(self):
+        with self.lock, self._connect() as db:
+            return [dict(r) for r in db.execute("SELECT p.*, COUNT(f.id) AS face_count FROM people p LEFT JOIN faces f ON p.id=f.person_id GROUP BY p.id ORDER BY p.priority DESC,p.name")]
+
+    def person(self, person_id):
+        return next((p for p in self.people() if p["id"] == person_id), None)
+
+    def add_person(self, name, category, priority=1):
+        name = name.strip()[:80]
+        if not name or category not in {"leader", "colleague", "other"}:
+            raise ValueError("Name and category are required")
+        person_id = uuid.uuid4().hex
+        with self.lock, self._connect() as db:
+            db.execute("INSERT INTO people VALUES (?,?,?,?,?,?)", (person_id, name, category, int(priority), 1, time.time()))
+        return person_id
+
+    def update_person(self, person_id, values):
+        if not self.person(person_id):
+            raise KeyError(person_id)
+        allowed = {"name", "category", "priority", "enabled"}
+        if not set(values) <= allowed:
+            raise ValueError("Invalid person field")
+        if "category" in values and values["category"] not in {"leader", "colleague", "other"}:
+            raise ValueError("Invalid category")
+        if "name" in values and not str(values["name"]).strip():
+            raise ValueError("Name is required")
+        with self.lock, self._connect() as db:
+            for key, value in values.items():
+                db.execute(f"UPDATE people SET {key}=? WHERE id=?", (value, person_id))
+
+    def delete_person(self, person_id):
+        with self.lock, self._connect() as db:
+            paths = [r[0] for r in db.execute("SELECT file FROM faces WHERE person_id=?", (person_id,))]
+            db.execute("DELETE FROM people WHERE id=?", (person_id,))
+        for path in paths:
+            (self.root / path).unlink(missing_ok=True)
+
+    def add_face(self, person_id, image, embedding):
+        if not self.person(person_id):
+            raise KeyError(person_id)
+        face_id = uuid.uuid4().hex
+        rel = f"faces/{face_id}.jpg"
+        if not cv2.imwrite(str(self.root / rel), image):
+            raise OSError("Could not save face")
+        with self.lock, self._connect() as db:
+            db.execute("INSERT INTO faces VALUES (?,?,?,?,?)", (face_id, person_id, rel, json.dumps(embedding.tolist()), time.time()))
+        return face_id
+
+    def face_samples(self):
+        with self.lock, self._connect() as db:
+            rows = db.execute("SELECT f.embedding,p.id,p.name,p.category,p.priority FROM faces f JOIN people p ON f.person_id=p.id WHERE p.enabled=1").fetchall()
+            return [(np.asarray(json.loads(r["embedding"]), dtype=np.float32), dict(r)) for r in rows]
+
+    def pending(self):
+        with self.lock, self._connect() as db:
+            return [dict(r) for r in db.execute("SELECT id,first_seen,last_seen,seen_count FROM pending ORDER BY last_seen DESC")]
+
+    def add_pending(self, image, embedding):
+        # One crop per visit; conservative de-duplication avoids a flood of near-identical entries.
+        now = time.time()
+        with self.lock, self._connect() as db:
+            for r in db.execute("SELECT id,embedding FROM pending WHERE last_seen>?", (now - 86400,)):
+                prior = np.asarray(json.loads(r["embedding"]), dtype=np.float32)
+                if float(np.dot(prior, embedding)) > 0.72:
+                    db.execute("UPDATE pending SET last_seen=?,seen_count=seen_count+1 WHERE id=?", (now, r["id"]))
+                    return r["id"]
+            item_id = uuid.uuid4().hex
+            rel = f"pending/{item_id}.jpg"
+            if not cv2.imwrite(str(self.root / rel), image):
+                raise OSError("Could not save pending face")
+            db.execute("INSERT INTO pending VALUES (?,?,?,?,?,1)", (item_id, rel, json.dumps(embedding.tolist()), now, now))
+            return item_id
+
+    def pending_image(self, item_id):
+        with self.lock, self._connect() as db:
+            row = db.execute("SELECT file FROM pending WHERE id=?", (item_id,)).fetchone()
+            return self.root / row[0] if row else None
+
+    def assign_pending(self, item_id, person_id):
+        path = self.pending_image(item_id)
+        if not path:
+            raise KeyError(item_id)
+        with self.lock, self._connect() as db:
+            r = db.execute("SELECT embedding FROM pending WHERE id=?", (item_id,)).fetchone()
+        image = cv2.imread(str(path))
+        self.add_face(person_id, image, np.asarray(json.loads(r[0]), dtype=np.float32))
+        self.delete_pending(item_id)
+
+    def delete_pending(self, item_id):
+        path = self.pending_image(item_id)
+        with self.lock, self._connect() as db:
+            db.execute("DELETE FROM pending WHERE id=?", (item_id,))
+        if path:
+            path.unlink(missing_ok=True)
+
+    def expire_pending(self, days=7):
+        with self.lock, self._connect() as db:
+            ids = [r[0] for r in db.execute("SELECT id FROM pending WHERE last_seen<?", (time.time() - days * 86400,))]
+        for item_id in ids:
+            self.delete_pending(item_id)
+
+
+class FaceEngine:
+    def __init__(self):
+        self.ready = FACE_MODEL.stat().st_size > 100000 and MATCH_MODEL.stat().st_size > 1000000 if FACE_MODEL.exists() and MATCH_MODEL.exists() else False
+        self.detector = cv2.FaceDetectorYN_create(str(FACE_MODEL), "", (320, 320)) if self.ready else None
+        self.recognizer = cv2.FaceRecognizerSF_create(str(MATCH_MODEL), "") if self.ready else None
+        self.lock = threading.RLock()
+
+    def detect(self, frame):
+        if not self.ready:
+            return []
+        with self.lock:
+            self.detector.setInputSize((frame.shape[1], frame.shape[0]))
+            _, faces = self.detector.detect(frame)
+            return [] if faces is None else list(faces)
+
+    def embedding(self, frame, face):
+        with self.lock:
+            crop = self.recognizer.alignCrop(frame, face)
+            vector = self.recognizer.feature(crop).ravel().astype(np.float32)
+        vector /= max(float(np.linalg.norm(vector)), 1e-8)
+        return crop, vector
+
+    def quality(self, frame, face):
+        x, y, w, h = [int(v) for v in face[:4]]
+        x, y = max(0, x), max(0, y)
+        region = frame[y:min(frame.shape[0], y+h), x:min(frame.shape[1], x+w)]
+        return region.size > 0 and min(w, h) >= 55 and cv2.Laplacian(region, cv2.CV_64F).var() >= 35
+
+    def best_match(self, vector, samples, threshold):
+        by_person = {}
+        for known, person in samples:
+            score = float(np.dot(vector, known))
+            by_person[person["id"]] = max(by_person.get(person["id"], -1), score)
+        ranked = sorted(by_person.items(), key=lambda x: x[1], reverse=True)
+        if not ranked or ranked[0][1] < threshold or (len(ranked) > 1 and ranked[0][1] - ranked[1][1] < 0.04):
+            return None, ranked[0][1] if ranked else 0
+        return ranked[0][0], ranked[0][1]
+

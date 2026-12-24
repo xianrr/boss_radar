@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>工位后视雷达</title>
+  <link rel="stylesheet" href="/web/style.css">
+</head>
+<body>
+  <header>
+    <div><h1>工位后视雷达</h1><p>本机运行 · 摄像头画面仅在当前电脑处理</p></div>
+    <div class="status"><span id="state-dot"></span><span id="state-text">连接中</span></div>
+  </header>
+  <main>
+    <section class="top-grid">
+      <article class="panel video-panel">
+        <div class="panel-title"><h2>实时后视</h2><div><button id="camera-start">启动摄像头</button><button id="camera-stop" class="ghost">停止</button></div></div>
+        <div class="video-wrap"><img id="video" src="/video" alt="实时摄像头画面"><div id="video-placeholder">等待摄像头画面</div></div>
+        <div class="camera-row"><label>摄像头编号 <input id="camera-index" type="number" min="0" max="10" value="0"></label><button id="camera-save" class="ghost">保存编号</button><span id="camera-error"></span></div>
+      </article>
+      <article class="panel radar-panel" id="radar-panel">
+        <div class="panel-title"><h2>接近雷达</h2><span class="subtle">方向与远近为估计值</span></div>
+        <canvas id="radar" width="520" height="360" aria-label="接近雷达图"></canvas>
+        <div id="track-list" class="track-list">暂无目标</div>
+      </article>
+    </section>
+    <section class="bottom-grid">
+      <article class="panel">
+        <div class="panel-title"><h2>人员管理</h2><span id="model-state" class="subtle"></span></div>
+        <form id="person-form" class="inline-form">
+          <input id="person-name" required maxlength="80" placeholder="姓名或备注">
+          <select id="person-category"><option value="leader">领导</option><option value="colleague">同事</option><option value="other">其他</option></select>
+          <button type="submit">增加人员</button>
+        </form>
+        <div id="people-list" class="rows"></div>
+      </article>
+      <article class="panel">
+        <div class="panel-title"><h2>待维护人脸</h2><span class="subtle">清晰的未知人脸会自动加入</span></div>
+        <div id="pending-list" class="pending-grid"></div>
+      </article>
+    </section>
+    <section class="bottom-grid">
+      <article class="panel">
+        <div class="panel-title"><h2>提醒设置</h2><span class="subtle">更近区域会升级提醒</span></div>
+        <div class="settings-grid">
+          <label>领导 <select id="leader-alert"><option value="sound">视觉 + 声音</option><option value="visual">仅视觉</option><option value="off">关闭</option></select></label>
+          <label>同事 <select id="colleague-alert"><option value="visual">仅视觉</option><option value="sound">视觉 + 声音</option><option value="off">关闭</option></select></label>
+          <label>未知 <select id="unknown-alert"><option value="visual">仅视觉</option><option value="sound">视觉 + 声音</option><option value="off">关闭</option></select></label>
+          <label>其他 <select id="other-alert"><option value="visual">仅视觉</option><option value="sound">视觉 + 声音</option><option value="off">关闭</option></select></label>
+          <label>中区起点 <input id="far-boundary" type="range" min="0.1" max="0.8" step="0.01"><output id="far-value"></output></label>
+          <label>近区起点 <input id="near-boundary" type="range" min="0.2" max="0.98" step="0.01"><output id="near-value"></output></label>
+        </div>
+        <button id="save-rules">保存规则</button>
+      </article>
+      <article class="panel">
+        <div class="panel-title"><h2>声音输出</h2><span class="subtle">仅耳机模式：设备断开即静音</span></div>
+        <div class="settings-grid">
+          <label>播放模式 <select id="audio-mode"><option value="off">静音</option><option value="headphones">仅指定耳机</option><option value="speaker">指定扬声器</option></select></label>
+          <label>输出设备 <select id="audio-device"><option value="">请选择设备</option></select></label>
+          <label>音量 <input id="volume" type="range" min="0" max="1" step="0.05"></label>
+        </div>
+        <div class="audio-row"><label>一级提示音 <input type="file" id="soft-file" accept=".wav,audio/wav"></label><button class="ghost" id="soft-test">试听</button></div>
+        <div class="audio-row"><label>二级提示音 <input type="file" id="urgent-file" accept=".wav,audio/wav"></label><button class="ghost" id="urgent-test">试听</button></div>
+        <button id="save-audio">保存声音设置</button><p id="audio-state" class="hint"></p>
+      </article>
+    </section>
+    <section class="panel"><div class="panel-title"><h2>最近提醒</h2></div><div id="events" class="events">暂无提醒</div></section>
+  </main>
+  <div id="toast" role="status"></div>
+  <script src="/web/app.js"></script>
+</body>
+</html>
