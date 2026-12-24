@@ -83,9 +83,15 @@ class Store:
                 CREATE TABLE IF NOT EXISTS approaches (
                     id INTEGER PRIMARY KEY, time REAL NOT NULL, name TEXT NOT NULL,
                     category TEXT NOT NULL, direction TEXT NOT NULL, proximity INTEGER NOT NULL,
-                    zone TEXT NOT NULL, level TEXT NOT NULL);
+                    zone TEXT NOT NULL, level TEXT NOT NULL, motion TEXT, offset_pct REAL);
                 CREATE INDEX IF NOT EXISTS approaches_time ON approaches(time DESC, id DESC);
             """)
+
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(approaches)")}
+            if "motion" not in columns:
+                db.execute("ALTER TABLE approaches ADD COLUMN motion TEXT")
+            if "offset_pct" not in columns:
+                db.execute("ALTER TABLE approaches ADD COLUMN offset_pct REAL")
 
             saved = dict(db.execute("SELECT key, value FROM settings"))
             if "distance_version" not in saved:
@@ -126,14 +132,14 @@ class Store:
     def record_approach(self, record):
         with self.lock, self._connect() as db:
             cursor = db.execute("""
-                INSERT INTO approaches(time,name,category,direction,proximity,zone,level)
-                VALUES (:time,:name,:category,:direction,:proximity,:zone,:level)
+                INSERT INTO approaches(time,name,category,direction,proximity,zone,level,motion,offset_pct)
+                VALUES (:time,:name,:category,:direction,:proximity,:zone,:level,:motion,:offset_pct)
             """, record)
             return cursor.lastrowid
 
     def approaches(self, filters, page, size):
         conditions, params = [], []
-        for key in ("category", "direction", "level"):
+        for key in ("category", "direction", "level", "motion"):
             if filters.get(key):
                 conditions.append(f"{key} = ?")
                 params.append(filters[key])

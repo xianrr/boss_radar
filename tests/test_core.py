@@ -8,7 +8,7 @@ import numpy as np
 
 from boss_radar.app import create_app
 from boss_radar.core import ROOT, Store, distance_score
-from boss_radar.runtime import Audio, Camera, open_capture, proximity_from_detection, proximity_zone
+from boss_radar.runtime import Audio, Camera, motion_for, open_capture, proximity_from_detection, proximity_zone
 
 
 class RadarTests(unittest.TestCase):
@@ -69,6 +69,24 @@ class RadarTests(unittest.TestCase):
         track["person_id"] = person_id
         camera._alert(track)
         self.assertEqual(audio.levels, ["urgent"])
+
+    def test_motion_changes_are_recorded_in_same_zone_without_new_alerts(self):
+        camera = Camera(self.store, None, Audio(self.store))
+        track = {"person_id": None, "box": [320, 20, 448, 200],
+                 "alert_zone": -1, "alert_identity": None}
+        for now, score in [(0, .55), (.4, .57), (.8, .61), (1.2, .50), (2.8, .51), (3.5, .51)]:
+            track["proximity"] = score
+            track["motion"] = motion_for(track, now, "head")
+            camera._alert(track)
+        self.assertEqual(len(camera.events), 1)
+        client = create_app(store=self.store, camera=camera).test_client()
+        rows = client.get("/api/approaches").json["items"]
+        self.assertEqual([r["motion"] for r in rows],
+                         ["stable", "observing", "receding", "approaching", "observing"])
+        self.assertEqual(client.get("/api/approaches?motion=approaching").json["total"], 1)
+        self.assertEqual(rows[0]["offset_pct"], 10.0)
+        track["proximity"] = .72
+        self.assertEqual(motion_for(track, 3.9, "face"), "observing")
 
     def test_history_survives_restart_and_filters_unalerted_movements(self):
         person_id = self.store.add_person("小王", "self")

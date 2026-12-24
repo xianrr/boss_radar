@@ -141,6 +141,32 @@ def direction_for(x, settings):
     return "左" if x < settings["left_boundary"] else "右" if x > settings["right_boundary"] else "中"
 
 
+def horizontal_position(track):
+    box = track.get("head_box") or track["box"]
+    return max(0, min(1, (box[0] + box[2]) / 1280))
+
+
+def motion_for(track, now, source):
+    # Face, head and body boxes have different scales. A switch is not movement.
+    if source != track.get("motion_source"):
+        track["motion_source"] = source
+        track["motion_samples"] = deque()
+    samples = track.setdefault("motion_samples", deque())
+    points = track["proximity"] * 100
+    samples.append((now, points))
+    while samples and now - samples[0][0] > 1.5:
+        samples.popleft()
+    if now - samples[0][0] < 0.6:
+        return "observing"
+    change = points - samples[0][1]
+    # A smaller stopping threshold prevents jitter around the start threshold.
+    if change >= (2 if track.get("motion") == "approaching" else 4):
+        return "approaching"
+    if change <= (-2 if track.get("motion") == "receding" else -4):
+        return "receding"
+    return "stable"
+
+
 def proximity_zone(proximity, settings):
     if proximity >= settings["near_boundary"]:
         return 2
@@ -280,13 +306,13 @@ class Camera:
         for t in self.tracks.values():
             if now - t["last"] > 1 or t.get("observations", 2) < 2:
                 continue
-            anchor = t["head_box"] or t["box"]
-            x = (anchor[0] + anchor[2]) / 2 / 640
+            x = horizontal_position(t)
             proximity = distance_score(t["size"], s["seat_scale"])
             direction = direction_for(x, s)
             zone = ["远", "中", "近"][proximity_zone(proximity, s)]
             p = self.store.person(t["person_id"]) if t["person_id"] else None
             result.append({"id": t["id"], "x": x, "size": round(t["size"], 3), "proximity": round(proximity, 3), "direction": direction, "zone": zone,
+                           "motion": t.get("motion", "observing"), "offset_pct": round((x - 0.5) * 100, 1),
                            "body_box": t.get("body_box"), "head_box": t.get("head_box"),
                            "name": p["name"] if p else "未知", "category": p["category"] if p else "unknown",
                            "confidence": round(t["score"], 3)})
@@ -430,6 +456,8 @@ class Camera:
             alpha = 0.6 if measured > t["size"] else 0.4
             t["size"] += alpha * (measured - t["size"])
             t["proximity"] = distance_score(t["size"], settings["seat_scale"])
+            source = "face" if d["face"] is not None else "head" if d["head_box"] else "body"
+            t["motion"] = motion_for(t, now, source)
             if d["face"] is not None and now >= t.get("next_match", 0):
                 crop, vector = self.faces.embedding(frame, d["face"])
                 person_id, confidence = self.faces.best_match(vector, samples, float(settings["match_threshold"]))
@@ -454,10 +482,11 @@ class Camera:
         s = settings or self.store.settings()
         zone = proximity_zone(track["proximity"], s)
         identity = track["person_id"] or "unknown"
-        anchor = track.get("head_box") or track["box"]
-        direction = direction_for((anchor[0] + anchor[2]) / 1280, s)
+        x = horizontal_position(track)
+        direction = direction_for(x, s)
+        motion = track.get("motion", "observing")
         points = round(track["proximity"] * 100)
-        state = (identity, direction, zone)
+        state = (identity, direction, zone, motion)
         previous = track.get("last_record")
         if previous and previous[0] == state and abs(points - previous[1]) < 10:
             return
@@ -479,7 +508,8 @@ class Camera:
 
         record = {"time": time.time(), "name": person["name"] if person else "未知",
                   "category": category, "zone": ["远", "中", "近"][zone],
-                  "direction": direction, "proximity": points, "level": level}
+                  "direction": direction, "proximity": points, "level": level,
+                  "motion": motion, "offset_pct": round((x - 0.5) * 100, 1)}
         self.history_id = self.store.record_approach(record)
         track["last_record"] = (state, points)
         if level != "none":

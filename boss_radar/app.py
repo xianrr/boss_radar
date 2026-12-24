@@ -55,7 +55,7 @@ def create_app(store=None, faces=None, audio=None, camera=None):
     @app.get("/api/approaches")
     def approaches():
         filters = {key: request.args.get(key, "").strip()
-                   for key in ("name", "category", "direction", "level")}
+                   for key in ("name", "category", "direction", "level", "motion")}
         try:
             page = int(request.args.get("page", 1))
             size = int(request.args.get("size", 20))

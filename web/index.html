@@ -20,8 +20,8 @@
         <div class="camera-row"><label>摄像头 <select id="camera-device"><option value="">正在搜索设备</option></select></label><button id="camera-refresh" class="ghost">刷新设备</button><label><input id="mirror" type="checkbox" checked>水平镜像</label><button id="camera-save" class="ghost">应用画面设置</button><span id="camera-active" class="subtle"></span><span id="camera-error"></span></div>
       </article>
       <article class="panel">
-        <div class="panel-title"><h2>接近雷达</h2><span class="subtle">方向与远近为估计值</span></div>
-        <canvas id="radar" width="520" height="360" aria-label="接近雷达图"></canvas>
+        <div class="panel-title"><h2>接近雷达</h2><span class="subtle">方向按画面中心偏移计算</span></div>
+        <canvas id="radar" width="640" height="480" aria-label="接近雷达图"></canvas>
         <div id="track-list" class="track-list">暂无目标</div>
       </article>
     </section>
@@ -91,6 +91,10 @@
         <label>方向<select name="direction">
           <option value="">全部</option><option>左</option><option>中</option><option>右</option>
         </select></label>
+        <label>移动趋势<select name="motion">
+          <option value="">全部</option><option value="approaching">接近</option><option value="receding">远离</option>
+          <option value="stable">稳定</option><option value="observing">观察中</option>
+        </select></label>
         <label>接近度<span class="score-range">
           <input type="number" name="min" min="0" max="100" placeholder="0" aria-label="最低接近度">至
           <input type="number" name="max" min="0" max="100" placeholder="100" aria-label="最高接近度">
@@ -103,8 +107,8 @@
       </form>
       <div class="history-scroll">
         <table>
-          <thead><tr><th>时间</th><th>人员</th><th>人员类型</th><th>方向</th><th>接近度</th><th>提醒等级</th></tr></thead>
-          <tbody id="history-rows"><tr><td colspan="6">正在加载记录</td></tr></tbody>
+          <thead><tr><th>时间</th><th>人员</th><th>人员类型</th><th>方向</th><th>水平偏移</th><th>接近度</th><th>移动趋势</th><th>提醒等级</th></tr></thead>
+          <tbody id="history-rows"><tr><td colspan="8">正在加载记录</td></tr></tbody>
         </table>
       </div>
       <div class="history-actions history-pages">

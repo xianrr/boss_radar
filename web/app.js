@@ -1,5 +1,12 @@
 const $ = (id) => document.getElementById(id);
 const categoryNames = {self: '自己', leader: '领导', colleague: '同事', other: '其他', unknown: '未知'};
+const motionNames = {observing:'观察中', approaching:'接近', receding:'远离', stable:'稳定'};
+
+function formatOffset(value) {
+  if(value==null)return '—';
+  if(value===0)return '0%';
+  return (value<0?'左':'右')+Math.abs(value).toFixed(1)+'%';
+}
 let people = [];
 let lastEvent = 0;
 let eventCursorReady = false;
@@ -25,7 +32,13 @@ function action(fn) { return async (e)=>{if(e) e.preventDefault(); try {await fn
 function radar(tracks) {
   currentTracks = tracks;
   drawRadar();
-  $('track-list').replaceChildren(...(tracks.length?tracks.map(t=>{const el=document.createElement('span');el.className=`track-pill ${t.category}`;el.textContent=`${t.name} · ${t.direction} · ${t.zone} · 接近度 ${Math.round(t.proximity*100)}`;return el;}):[document.createTextNode('暂无目标')]));
+  const pills=tracks.map(t=>{
+    const el=document.createElement('span');
+    el.className=`track-pill ${t.category}`;
+    el.textContent=`${t.name} · ${formatOffset(t.offset_pct)} · ${t.zone} · 接近度 ${Math.round(t.proximity*100)} · ${motionNames[t.motion]}`;
+    return el;
+  });
+  $('track-list').replaceChildren(...(pills.length?pills:[document.createTextNode('暂无目标')]));
   renderDistanceScale(tracks);
 }
 
@@ -54,9 +67,10 @@ function drawRadar() {
   }
   const c=$('radar'), ctx=c.getContext('2d'), w=c.width, h=c.height;
   ctx.clearRect(0,0,w,h); ctx.lineWidth=1;
-  const center={x:w/2,y:12};
+  const center={x:w/2,y:18};
   const far=Number($('far-boundary').value), near=Number($('near-boundary').value);
-  const outer=310, middle=outer-far*278, inner=outer-near*278;
+  const outer=400, span=outer-40;
+  const middle=outer-far*span, inner=outer-near*span;
   [[outer,'#244149'],[middle,'#1d5552'],[inner,'#68452f']].forEach(([r,color])=>{
     ctx.beginPath();ctx.arc(center.x,center.y,r,0,Math.PI);ctx.closePath();ctx.fillStyle=color;ctx.fill();
     ctx.strokeStyle='#5b8586';ctx.stroke();
@@ -67,7 +81,7 @@ function drawRadar() {
   ctx.fillStyle='#62ddae';ctx.beginPath();ctx.arc(center.x,center.y+8,8,0,Math.PI*2);ctx.fill();
   ctx.fillStyle='#a3c4c5';ctx.fillText('镜头',center.x+13,center.y+12);
   for(const t of currentTracks){
-    const r=outer-Math.max(0,Math.min(1,t.proximity))*278;
+    const r=outer-Math.max(0,Math.min(1,t.proximity))*span;
     const angle=(t.x-0.5)*1.6;
     const x=center.x+r*Math.sin(angle), y=center.y+r*Math.cos(angle);
     ctx.fillStyle=t.category==='leader'?'#ffae72':t.category==='unknown'?'#d1d9a0':'#5bdbad';
@@ -264,7 +278,8 @@ async function loadHistory(page) {
     const row=document.createElement('tr');
     const time=new Date(record.time*1000).toLocaleString('zh-CN',{hour12:false});
     const values=[time,record.name,categoryNames[record.category],record.direction,
-                  record.proximity+' / 100 · '+record.zone,levelNames[record.level]];
+                  formatOffset(record.offset_pct),record.proximity+' / 100 · '+record.zone,
+                  motionNames[record.motion]??'—',levelNames[record.level]];
     for(const value of values)row.insertCell().textContent=value;
     row.lastElementChild.dataset.level=record.level;
     return row;
@@ -272,7 +287,7 @@ async function loadHistory(page) {
   if(!rows.length){
     const row=document.createElement('tr');
     const cell=row.insertCell();
-    cell.colSpan=6;
+    cell.colSpan=8;
     cell.textContent=historyFilters.size?'没有符合条件的记录':'暂无接近记录';
     rows.push(row);
   }
