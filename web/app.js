@@ -29,6 +29,21 @@ function radar(tracks) {
   renderDistanceScale(tracks);
 }
 
+function drawAlertTriangles(ctx,x,y) {
+  ctx.save();
+  ctx.fillStyle='#ff4141';
+  ctx.beginPath();
+  for(const [dx,dy] of [[0,-1],[1,0],[0,1],[-1,0]]){
+    const baseX=x+dx*26, baseY=y+dy*26;
+    ctx.moveTo(x+dx*17,y+dy*17);
+    ctx.lineTo(baseX-dy*6,baseY+dx*6);
+    ctx.lineTo(baseX+dy*6,baseY-dx*6);
+    ctx.closePath();
+  }
+  ctx.fill();
+  ctx.restore();
+}
+
 function drawRadar() {
   const now=performance.now();
   for(const [id,until] of pulseUntil){
@@ -56,7 +71,7 @@ function drawRadar() {
     const angle=(t.x-0.5)*1.6;
     const x=center.x+r*Math.sin(angle), y=center.y+r*Math.cos(angle);
     ctx.fillStyle=t.category==='leader'?'#ffae72':t.category==='unknown'?'#d1d9a0':'#5bdbad';
-    const remaining=pulseUntil.get(t.id)-now;
+    const remaining=(pulseUntil.get(t.id)??0)-now;
     const bright=remaining>0 && remaining%600>300;
     ctx.save();
     ctx.globalAlpha=remaining>0 && !bright ? 0.35 : 1;
@@ -66,7 +81,11 @@ function drawRadar() {
     ctx.arc(x,y,bright?14:10,0,Math.PI*2);
     ctx.fill();
     ctx.restore();
-    ctx.fillStyle='#e8f2f2';ctx.font='13px sans-serif';ctx.fillText(t.name,Math.min(w-85,x+15),y+5);
+    if(bright)drawAlertTriangles(ctx,x,y);
+    ctx.fillStyle='#e8f2f2';
+    ctx.font='13px sans-serif';
+    const labelX=x+(remaining>0?32:15);
+    ctx.fillText(t.name,labelX,y+5,w-labelX-4);
   }
 }
 
@@ -82,16 +101,6 @@ function renderDistanceScale(tracks=currentTracks) {
   if(closest){$('distance-marker').style.left=`${closest.proximity*100}%`;}
   const zone=closest?.proximity>=near?'近':closest?.proximity>=far?'中':'远';
   $('distance-current').textContent=closest?`当前最近目标：${closest.name} · 接近度 ${Math.round(closest.proximity*100)} / 100 · ${zone}区`:'等待检测目标';
-}
-
-function showAlert(ev) {
-  const panel=$('radar-panel'), banner=$('alert-banner');
-  panel.dataset.alertZone=ev.zone;
-  const direction=ev.direction==='左'?'左侧':ev.direction==='右'?'右侧':'正后方';
-  banner.textContent=`${ev.name} · ${direction} · ${ev.zone}区接近`;
-  banner.classList.add('visible');
-  clearTimeout(banner.timer);
-  banner.timer=setTimeout(()=>banner.classList.remove('visible'),3000);
 }
 
 function drawTargetBox(ctx, box, color) {
@@ -248,7 +257,6 @@ async function poll() {
     for(const ev of fresh){
       if(ev.track_id!=null)pulseUntil.set(ev.track_id,performance.now()+3000);
     }
-    if(fresh.length)showAlert(fresh[0]);
     lastEvent=cam.events[0]?.time||0;
     eventCursorReady=true;
     radar(cam.tracks);

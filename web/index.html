@@ -19,9 +19,8 @@
         <div class="box-legend"><span class="legend-body">人体</span><span class="legend-head">头部</span><span id="head-model-state" class="subtle"></span></div>
         <div class="camera-row"><label>摄像头 <select id="camera-device"><option value="">正在搜索设备</option></select></label><button id="camera-refresh" class="ghost">刷新设备</button><label><input id="mirror" type="checkbox" checked>水平镜像</label><button id="camera-save" class="ghost">应用画面设置</button><span id="camera-active" class="subtle"></span><span id="camera-error"></span></div>
       </article>
-      <article class="panel radar-panel" id="radar-panel">
+      <article class="panel">
         <div class="panel-title"><h2>接近雷达</h2><span class="subtle">方向与远近为估计值</span></div>
-        <div id="alert-banner" class="alert-banner" role="status" aria-live="polite"></div>
         <canvas id="radar" width="520" height="360" aria-label="接近雷达图"></canvas>
         <div id="track-list" class="track-list">暂无目标</div>
       </article>
