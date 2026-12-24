@@ -155,7 +155,7 @@ def create_app(store=None, faces=None, audio=None, camera=None):
         try:
             editable = {"camera_index", "camera_id", "mirror", "audio_mode", "audio_device", "volume", "far_boundary", "near_boundary",
                         "left_boundary", "right_boundary", "match_threshold", "unknown_alert", "colleague_alert",
-                        "leader_alert", "other_alert"}
+                        "leader_alert", "other_alert", "self_alert"}
             if not set(body) <= editable:
                 raise ValueError("Invalid setting")
             for key in ("far_boundary", "near_boundary", "left_boundary", "right_boundary", "match_threshold", "volume"):
@@ -163,7 +163,7 @@ def create_app(store=None, faces=None, audio=None, camera=None):
                     raise ValueError(f"{key} must be between 0 and 1")
             if "audio_mode" in body and body["audio_mode"] not in {"off", "headphones", "speaker"}:
                 raise ValueError("Invalid audio mode")
-            for key in ("unknown_alert", "colleague_alert", "leader_alert", "other_alert"):
+            for key in ("unknown_alert", "colleague_alert", "leader_alert", "other_alert", "self_alert"):
                 if key in body and body[key] not in {"off", "visual", "sound"}:
                     raise ValueError(f"Invalid {key}")
             if "camera_index" in body and not 0 <= int(body["camera_index"]) <= 10:

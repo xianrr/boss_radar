@@ -38,6 +38,7 @@ DEFAULT_SETTINGS = {
     "colleague_alert": "visual",
     "leader_alert": "sound",
     "other_alert": "visual",
+    "self_alert": "off",
 }
 
 
@@ -99,7 +100,7 @@ class Store:
 
     def add_person(self, name, category, priority=1):
         name = name.strip()[:80]
-        if not name or category not in {"leader", "colleague", "other"}:
+        if not name or category not in {"leader", "colleague", "other", "self"}:
             raise ValueError("Name and category are required")
         person_id = uuid.uuid4().hex
         with self.lock, self._connect() as db:
@@ -112,7 +113,7 @@ class Store:
         allowed = {"name", "category", "priority", "enabled"}
         if not set(values) <= allowed:
             raise ValueError("Invalid person field")
-        if "category" in values and values["category"] not in {"leader", "colleague", "other"}:
+        if "category" in values and values["category"] not in {"leader", "colleague", "other", "self"}:
             raise ValueError("Invalid category")
         if "name" in values and not str(values["name"]).strip():
             raise ValueError("Name is required")

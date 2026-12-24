@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const categoryNames = {leader: '领导', colleague: '同事', other: '其他', unknown: '未知'};
+const categoryNames = {self: '自己', leader: '领导', colleague: '同事', other: '其他', unknown: '未知'};
 let people = [];
 let lastEvent = 0;
 let loadedSettings = false;
@@ -36,7 +36,7 @@ function radar(tracks) {
 
 function setSettings(s) {
   $('mirror').checked=s.mirror;
-  for(const key of ['leader','colleague','unknown','other']) $(key+'-alert').value=s[key+'_alert'];
+  for(const key of ['self','leader','colleague','unknown','other']) $(key+'-alert').value=s[key+'_alert'];
   $('far-boundary').value=s.far_boundary;$('near-boundary').value=s.near_boundary;
   $('far-value').value=Math.round(s.far_boundary*100)+'%';$('near-value').value=Math.round(s.near_boundary*100)+'%';
   $('audio-mode').value=s.audio_mode;$('audio-device').value=String(s.audio_device);$('volume').value=s.volume;
@@ -65,7 +65,7 @@ async function loadPeople() {
     const file=document.createElement('input');file.type='file';file.accept='image/*';file.style.display='none';
     const upload=document.createElement('button');upload.textContent='上传照片';upload.onclick=()=>file.click();
     file.onchange=action(async()=>{if(!file.files[0])return;const data=new FormData();data.append('photo',file.files[0]);await api(`/api/people/${p.id}/photos`,'POST',data);toast('照片已加入人脸库');await loadPeople();});
-    const edit=document.createElement('select');[['leader','领导'],['colleague','同事'],['other','其他']].forEach(([v,n])=>edit.add(new Option(n,v)));edit.value=p.category;
+    const edit=document.createElement('select');[['self','自己'],['leader','领导'],['colleague','同事'],['other','其他']].forEach(([v,n])=>edit.add(new Option(n,v)));edit.value=p.category;
     edit.onchange=action(async()=>{await api(`/api/people/${p.id}`,'PATCH',{category:edit.value});await loadPeople();});
     const del=document.createElement('button');del.textContent='删除';del.className='danger';del.onclick=action(async()=>{if(confirm(`删除 ${p.name} 及其人脸照片？`)){await api(`/api/people/${p.id}`,'DELETE');await loadPeople();await loadPending();}});
     actions.append(file,upload,edit,del);row.append(info,actions);list.append(row);
@@ -109,7 +109,7 @@ $('camera-stop').onclick=action(async()=>{await api('/api/camera/stop','POST');}
 $('camera-refresh').onclick=action(async()=>{await loadCameras();toast('摄像头列表已刷新');});
 $('camera-save').onclick=action(async()=>{if(!$('camera-device').value)throw new Error('请先选择摄像头');await api('/api/settings','PATCH',{camera_id:$('camera-device').value,mirror:$('mirror').checked});toast('画面设置已应用；运行中的摄像头已重新打开');});
 $('person-form').onsubmit=action(async()=>{await api('/api/people','POST',{name:$('person-name').value,category:$('person-category').value});$('person-name').value='';await loadPeople();});
-$('save-rules').onclick=action(async()=>{await api('/api/settings','PATCH',{leader_alert:$('leader-alert').value,colleague_alert:$('colleague-alert').value,unknown_alert:$('unknown-alert').value,other_alert:$('other-alert').value,far_boundary:Number($('far-boundary').value),near_boundary:Number($('near-boundary').value)});toast('提醒规则已保存');});
+$('save-rules').onclick=action(async()=>{await api('/api/settings','PATCH',{self_alert:$('self-alert').value,leader_alert:$('leader-alert').value,colleague_alert:$('colleague-alert').value,unknown_alert:$('unknown-alert').value,other_alert:$('other-alert').value,far_boundary:Number($('far-boundary').value),near_boundary:Number($('near-boundary').value)});toast('提醒规则已保存');});
 $('save-audio').onclick=action(async()=>{await api('/api/settings','PATCH',{audio_mode:$('audio-mode').value,audio_device:$('audio-device').value,volume:Number($('volume').value)});toast('声音设置已保存');});
 for(const level of ['soft','urgent']){
   $(level+'-file').onchange=action(async()=>{const file=$(level+'-file').files[0];if(!file)return;const data=new FormData();data.append('file',file);await api(`/api/audio/upload/${level}`,'POST',data);toast('提示音已上传');});

@@ -29,7 +29,7 @@
         <div class="panel-title"><h2>人员管理</h2><span id="model-state" class="subtle"></span></div>
         <form id="person-form" class="inline-form">
           <input id="person-name" required maxlength="80" placeholder="姓名或备注">
-          <select id="person-category"><option value="leader">领导</option><option value="colleague">同事</option><option value="other">其他</option></select>
+          <select id="person-category"><option value="self">自己</option><option value="leader">领导</option><option value="colleague">同事</option><option value="other">其他</option></select>
           <button type="submit">增加人员</button>
         </form>
         <div id="people-list" class="rows"></div>
@@ -43,6 +43,7 @@
       <article class="panel">
         <div class="panel-title"><h2>提醒设置</h2><span class="subtle">更近区域会升级提醒</span></div>
         <div class="settings-grid">
+          <label>自己 <select id="self-alert"><option value="off">关闭</option><option value="visual">仅视觉</option><option value="sound">视觉 + 声音</option></select></label>
           <label>领导 <select id="leader-alert"><option value="sound">视觉 + 声音</option><option value="visual">仅视觉</option><option value="off">关闭</option></select></label>
           <label>同事 <select id="colleague-alert"><option value="visual">仅视觉</option><option value="sound">视觉 + 声音</option><option value="off">关闭</option></select></label>
           <label>未知 <select id="unknown-alert"><option value="visual">仅视觉</option><option value="sound">视觉 + 声音</option><option value="off">关闭</option></select></label>

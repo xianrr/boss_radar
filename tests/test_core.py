@@ -65,6 +65,28 @@ class RadarTests(unittest.TestCase):
         camera._alert(track)
         self.assertEqual(audio.levels, ["urgent"])
 
+    def test_self_can_be_managed_without_alerts(self):
+        class NoFaces:
+            ready = False
+        class FakeAudio:
+            def __init__(self): self.levels = []
+            def play(self, level): self.levels.append(level)
+        audio = FakeAudio()
+        camera = Camera(self.store, NoFaces(), audio)
+        app = create_app(store=self.store, camera=camera)
+        client = app.test_client()
+        response = client.post("/api/people", json={"name": "我", "category": "self"})
+        self.assertEqual(response.status_code, 201)
+        person_id = response.json["id"]
+        self.assertEqual(self.store.person(person_id)["category"], "self")
+        self.assertEqual(client.get("/api/settings").json["self_alert"], "off")
+        track = {"person_id": person_id, "box": [100, 50, 200, 450], "alert_zone": -1, "alert_identity": None}
+        camera._alert(track)
+        self.assertEqual(list(camera.events), [])
+        self.assertEqual(audio.levels, [])
+        self.assertEqual(client.patch(f"/api/people/{person_id}", json={"category": "colleague"}).status_code, 200)
+        self.assertEqual(self.store.person(person_id)["category"], "colleague")
+
     def test_audio_does_not_switch_to_another_device(self):
         class FakeAudio(Audio):
             def devices(self): return [{"id": 2, "name": "Mac Speakers"}]
