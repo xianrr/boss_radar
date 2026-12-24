@@ -21,6 +21,7 @@ FACE_MODEL = MODELS / "face_detection_yunet_2023mar.onnx"
 MATCH_MODEL = MODELS / "face_recognition_sface_2021dec.onnx"
 DEFAULT_SETTINGS = {
     "camera_index": 0,
+    "mirror": True,
     "audio_mode": "off",  # off, headphones, speaker
     "audio_device": "",
     "audio_device_name": "",

@@ -82,6 +82,9 @@ class RadarTests(unittest.TestCase):
         app = create_app(store=self.store)
         client = app.test_client()
         self.assertEqual(client.patch("/api/settings", json={"audio_soft_file": "../../secret"}).status_code, 400)
+        self.assertEqual(client.patch("/api/settings", json={"mirror": False}).status_code, 200)
+        self.assertFalse(client.get("/api/settings").json["mirror"])
+        self.assertEqual(client.patch("/api/settings", json={"mirror": "false"}).status_code, 400)
         self.assertEqual(client.post("/api/people", json={"name": "同事", "category": "colleague"}).status_code, 201)
 
 

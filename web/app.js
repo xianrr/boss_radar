@@ -36,6 +36,7 @@ function radar(tracks) {
 
 function setSettings(s) {
   $('camera-index').value=s.camera_index;
+  $('mirror').checked=s.mirror;
   for(const key of ['leader','colleague','unknown','other']) $(key+'-alert').value=s[key+'_alert'];
   $('far-boundary').value=s.far_boundary;$('near-boundary').value=s.near_boundary;
   $('far-value').value=Math.round(s.far_boundary*100)+'%';$('near-value').value=Math.round(s.near_boundary*100)+'%';
@@ -97,7 +98,7 @@ async function poll() {
 
 $('camera-start').onclick=action(async()=>{await api('/api/camera/start','POST');});
 $('camera-stop').onclick=action(async()=>{await api('/api/camera/stop','POST');});
-$('camera-save').onclick=action(async()=>{await api('/api/settings','PATCH',{camera_index:Number($('camera-index').value)});toast('摄像头编号已保存，重新启动摄像头生效');});
+$('camera-save').onclick=action(async()=>{await api('/api/settings','PATCH',{camera_index:Number($('camera-index').value),mirror:$('mirror').checked});toast('画面设置已保存；编号在重新启动摄像头后生效');});
 $('person-form').onsubmit=action(async()=>{await api('/api/people','POST',{name:$('person-name').value,category:$('person-category').value});$('person-name').value='';await loadPeople();});
 $('save-rules').onclick=action(async()=>{await api('/api/settings','PATCH',{leader_alert:$('leader-alert').value,colleague_alert:$('colleague-alert').value,unknown_alert:$('unknown-alert').value,other_alert:$('other-alert').value,far_boundary:Number($('far-boundary').value),near_boundary:Number($('near-boundary').value)});toast('提醒规则已保存');});
 $('save-audio').onclick=action(async()=>{await api('/api/settings','PATCH',{audio_mode:$('audio-mode').value,audio_device:$('audio-device').value,volume:Number($('volume').value)});toast('声音设置已保存');});

@@ -143,7 +143,7 @@ def create_app(store=None, faces=None, audio=None, camera=None):
             return jsonify(store.settings())
         body = request.get_json(silent=True) or {}
         try:
-            editable = {"camera_index", "audio_mode", "audio_device", "volume", "far_boundary", "near_boundary",
+            editable = {"camera_index", "mirror", "audio_mode", "audio_device", "volume", "far_boundary", "near_boundary",
                         "left_boundary", "right_boundary", "match_threshold", "unknown_alert", "colleague_alert",
                         "leader_alert", "other_alert"}
             if not set(body) <= editable:
@@ -158,6 +158,8 @@ def create_app(store=None, faces=None, audio=None, camera=None):
                     raise ValueError(f"Invalid {key}")
             if "camera_index" in body and not 0 <= int(body["camera_index"]) <= 10:
                 raise ValueError("Invalid camera index")
+            if "mirror" in body and not isinstance(body["mirror"], bool):
+                raise ValueError("Invalid mirror setting")
             if "audio_device" in body:
                 selected = next((d for d in audio.devices() if str(d["id"]) == str(body["audio_device"])), None)
                 body["audio_device_name"] = selected["name"] if selected else ""

@@ -148,6 +148,8 @@ class Camera:
                     self.error = "摄像头画面读取失败"
                     break
                 frame = cv2.resize(frame, (640, 480))
+                if self.store.settings()["mirror"]:
+                    frame = cv2.flip(frame, 1)
                 frame_number += 1
                 with self.lock:
                     if frame_number % 5 == 0:
