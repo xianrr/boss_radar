@@ -7,7 +7,7 @@ import numpy as np
 
 from boss_radar.app import create_app
 from boss_radar.core import ROOT, Store
-from boss_radar.runtime import Audio, Camera
+from boss_radar.runtime import Audio, Camera, open_capture
 
 
 class RadarTests(unittest.TestCase):
@@ -77,6 +77,25 @@ class RadarTests(unittest.TestCase):
                 self.assertEqual(wav.getsampwidth(), 2)
                 self.assertIn(wav.getnchannels(), (1, 2))
                 self.assertLess(wav.getnframes() / wav.getframerate(), 10)
+
+    def test_camera_waits_for_first_frame_without_switching_index(self):
+        calls = []
+        class WarmingCamera:
+            def __init__(self): self.reads = 0
+            def isOpened(self): return True
+            def set(self, *_): return True
+            def read(self):
+                self.reads += 1
+                return (False, None) if self.reads == 1 else (True, np.zeros((4, 4, 3), dtype=np.uint8))
+            def release(self): pass
+        def factory(index, backend):
+            calls.append((index, backend))
+            return WarmingCamera()
+        cap, frame, error = open_capture(0, capture_factory=factory, sleeper=lambda _: None, attempts=1, warmup_reads=2)
+        self.assertIsNotNone(cap)
+        self.assertEqual(frame.shape, (4, 4, 3))
+        self.assertEqual(error, "")
+        self.assertTrue(all(index == 0 for index, _ in calls))
 
     def test_api_rejects_unlisted_file_setting(self):
         app = create_app(store=self.store)

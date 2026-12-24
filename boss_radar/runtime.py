@@ -80,6 +80,37 @@ def overlap(a, b):
     return intersection / (area_a + area_b - intersection)
 
 
+def open_capture(index, capture_factory=None, sleeper=time.sleep, attempts=2, warmup_reads=12):
+    """Open the requested device and wait for its first usable frame.
+
+    AVFoundation may report an open camera before frames are available. Keep
+    the same index during fallback, so a temporary failure cannot silently
+    switch from the Mac camera to a Continuity Camera.
+    """
+    capture_factory = capture_factory or cv2.VideoCapture
+    backends = [cv2.CAP_AVFOUNDATION, cv2.CAP_ANY] if cv2.videoio_registry.hasBackend(cv2.CAP_AVFOUNDATION) else [cv2.CAP_ANY]
+    opened_once = False
+    for _ in range(attempts):
+        for backend in backends:
+            cap = capture_factory(index, backend)
+            if not cap.isOpened():
+                cap.release()
+                continue
+            opened_once = True
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+            cap.set(cv2.CAP_PROP_FPS, 15)
+            for _ in range(warmup_reads):
+                ok, frame = cap.read()
+                if ok and frame is not None and frame.size:
+                    return cap, frame, ""
+                sleeper(0.15)
+            cap.release()
+        sleeper(0.25)
+    reason = "已打开但未收到画面；可能正被其他软件使用" if opened_once else "暂时无法打开；请检查相机权限或是否被其他软件占用"
+    return None, None, f"摄像头 {index} {reason}"
+
+
 class Camera:
     def __init__(self, store: Store, faces: FaceEngine, audio: Audio):
         self.store, self.faces, self.audio = store, faces, audio
@@ -131,22 +162,29 @@ class Camera:
 
     def _run(self):
         index = int(self.store.settings()["camera_index"])
-        cap = cv2.VideoCapture(index, cv2.CAP_AVFOUNDATION if hasattr(cv2, "CAP_AVFOUNDATION") else cv2.CAP_ANY)
-        if not cap.isOpened():
+        cap, first_frame, error = open_capture(index)
+        if cap is None:
             with self.lock:
-                self.error = f"无法打开摄像头 {index}；检查系统摄像头权限和设备编号"
+                self.error = error
                 self.running = False
             return
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-        cap.set(cv2.CAP_PROP_FPS, 15)
         frame_number = 0
+        failed_reads = 0
         try:
             while self.running:
-                ok, frame = cap.read()
+                if first_frame is not None:
+                    ok, frame = True, first_frame
+                    first_frame = None
+                else:
+                    ok, frame = cap.read()
                 if not ok:
-                    self.error = "摄像头画面读取失败"
-                    break
+                    failed_reads += 1
+                    if failed_reads >= 12:
+                        self.error = "摄像头连续读取失败；请检查连接或关闭占用相机的程序"
+                        break
+                    time.sleep(0.1)
+                    continue
+                failed_reads = 0
                 frame = cv2.resize(frame, (640, 480))
                 if self.store.settings()["mirror"]:
                     frame = cv2.flip(frame, 1)
