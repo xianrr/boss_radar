@@ -1,11 +1,12 @@
 import tempfile
 import unittest
+import wave
 from pathlib import Path
 
 import numpy as np
 
 from boss_radar.app import create_app
-from boss_radar.core import Store
+from boss_radar.core import ROOT, Store
 from boss_radar.runtime import Audio, Camera
 
 
@@ -69,6 +70,13 @@ class RadarTests(unittest.TestCase):
         audio = FakeAudio(self.store)
         self.store.set_settings({"audio_mode": "headphones", "audio_device": "2", "audio_device_name": "USB Headphones"})
         self.assertFalse(audio.status()["ready"])
+
+    def test_bundled_alert_files_are_supported_pcm(self):
+        for name in ("soft.wav", "urgent.wav"):
+            with wave.open(str(ROOT / "assets" / "audio" / name), "rb") as wav:
+                self.assertEqual(wav.getsampwidth(), 2)
+                self.assertIn(wav.getnchannels(), (1, 2))
+                self.assertLess(wav.getnframes() / wav.getframerate(), 10)
 
     def test_api_rejects_unlisted_file_setting(self):
         app = create_app(store=self.store)

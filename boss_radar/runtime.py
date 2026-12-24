@@ -9,7 +9,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .core import DATA, FaceEngine, Store
+from .core import DATA, ROOT, FaceEngine, Store
 
 try:
     import sounddevice as sd
@@ -54,7 +54,7 @@ class Audio:
         if not name:
             self.last_error = "请先上传提示音 WAV 文件"
             return
-        path = DATA / "audio" / name
+        path = ROOT / "assets" / "audio" / name if name in {"soft.wav", "urgent.wav"} else DATA / "audio" / name
         if not path.is_file():
             self.last_error = "提示音文件不存在"
             return

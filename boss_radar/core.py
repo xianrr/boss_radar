@@ -24,8 +24,8 @@ DEFAULT_SETTINGS = {
     "audio_mode": "off",  # off, headphones, speaker
     "audio_device": "",
     "audio_device_name": "",
-    "audio_soft_file": "",
-    "audio_urgent_file": "",
+    "audio_soft_file": "soft.wav",
+    "audio_urgent_file": "urgent.wav",
     "volume": 0.5,
     "far_boundary": 0.48,
     "near_boundary": 0.78,
