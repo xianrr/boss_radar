@@ -5,6 +5,8 @@ let lastEvent = 0;
 let eventCursorReady = false;
 let loadedSettings = false;
 let currentTracks = [];
+let audioDevicesKey = '';
+let audioSave = Promise.resolve();
 
 async function api(path, method='GET', body=null) {
   const options = {method};
@@ -23,8 +25,8 @@ function radar(tracks) {
   const c=$('radar'), ctx=c.getContext('2d'), w=c.width, h=c.height;
   ctx.clearRect(0,0,w,h); ctx.lineWidth=1;
   const center={x:w/2,y:12};
-  const far=Number($('far-boundary').value)||0.48, near=Number($('near-boundary').value)||0.78;
-  const outer=310, middle=outer-far*250, inner=outer-near*250;
+  const far=Number($('far-boundary').value), near=Number($('near-boundary').value);
+  const outer=310, middle=outer-far*278, inner=outer-near*278;
   [[outer,'#244149'],[middle,'#1d5552'],[inner,'#68452f']].forEach(([r,color])=>{
     ctx.beginPath();ctx.arc(center.x,center.y,r,0,Math.PI);ctx.closePath();ctx.fillStyle=color;ctx.fill();
     ctx.strokeStyle='#5b8586';ctx.stroke();
@@ -35,8 +37,9 @@ function radar(tracks) {
   ctx.fillStyle='#62ddae';ctx.beginPath();ctx.arc(center.x,center.y+8,8,0,Math.PI*2);ctx.fill();
   ctx.fillStyle='#a3c4c5';ctx.fillText('镜头',center.x+13,center.y+12);
   for(const t of tracks){
-    const r=outer-Math.max(0,Math.min(1,t.proximity))*250;
-    const x=center.x+(t.x-0.5)*r*1.7, y=center.y+r;
+    const r=outer-Math.max(0,Math.min(1,t.proximity))*278;
+    const angle=(t.x-0.5)*1.6;
+    const x=center.x+r*Math.sin(angle), y=center.y+r*Math.cos(angle);
     ctx.fillStyle=t.category==='leader'?'#ffae72':t.category==='unknown'?'#d1d9a0':'#5bdbad';
     ctx.shadowColor=ctx.fillStyle;ctx.shadowBlur=22;ctx.beginPath();ctx.arc(x,y,10,0,Math.PI*2);ctx.fill();ctx.shadowBlur=0;
     ctx.fillStyle='#e8f2f2';ctx.font='13px sans-serif';ctx.fillText(t.name,Math.min(w-85,x+15),y+5);
@@ -46,7 +49,7 @@ function radar(tracks) {
 }
 
 function renderDistanceScale(tracks=currentTracks) {
-  const far=Number($('far-boundary').value)||0.48, near=Number($('near-boundary').value)||0.78;
+  const far=Number($('far-boundary').value), near=Number($('near-boundary').value);
   $('far-band').style.width=`${far*100}%`;
   $('middle-band').style.width=`${(near-far)*100}%`;
   $('near-band').style.width=`${(1-near)*100}%`;
@@ -55,7 +58,8 @@ function renderDistanceScale(tracks=currentTracks) {
   const closest=tracks.reduce((best,t)=>!best||t.proximity>best.proximity?t:best,null);
   $('distance-marker').style.display=closest?'block':'none';
   if(closest){$('distance-marker').style.left=`${closest.proximity*100}%`;}
-  $('distance-current').textContent=closest?`当前最近目标：${closest.name} · 接近度 ${Math.round(closest.proximity*100)} / 100 · ${closest.zone}区`:'等待检测目标';
+  const zone=closest?.proximity>=near?'近':closest?.proximity>=far?'中':'远';
+  $('distance-current').textContent=closest?`当前最近目标：${closest.name} · 接近度 ${Math.round(closest.proximity*100)} / 100 · ${zone}区`:'等待检测目标';
 }
 
 function showAlert(ev) {
@@ -69,6 +73,47 @@ function showAlert(ev) {
   banner.timer=setTimeout(()=>{banner.classList.remove('visible');panel.classList.remove('flash');},3000);
 }
 
+function drawTargetBox(ctx, box, color) {
+  const [x1,y1,x2,y2]=box;
+  const w=x2-x1,h=y2-y1;
+  if(w<=0||h<=0)return;
+  ctx.save();
+  ctx.strokeStyle=color;
+  ctx.lineWidth=2.4;
+  const corner=Math.min(11,w/5,h/5);
+  const halfBar=Math.min(6,w/9,h/9);
+  const stem=Math.min(5,w/6,h/6);
+  ctx.beginPath();
+  for(const [x,sx] of [[x1,1],[x2,-1]]){
+    for(const [y,sy] of [[y1,1],[y2,-1]]){
+      ctx.moveTo(x,y+sy*corner);
+      ctx.lineTo(x,y);
+      ctx.lineTo(x+sx*corner,y);
+    }
+  }
+  // Each edge runs clockwise, so the inward normal is (-dy, dx).
+  const edges=[[x1,y1,1,0,w],[x2,y1,0,1,h],[x2,y2,-1,0,w],[x1,y2,0,-1,h]];
+  for(const [x,y,dx,dy,length] of edges){
+    const mx=x+dx*length/2, my=y+dy*length/2;
+    ctx.moveTo(mx-dx*halfBar,my-dy*halfBar);
+    ctx.lineTo(mx+dx*halfBar,my+dy*halfBar);
+    ctx.moveTo(mx,my);
+    ctx.lineTo(mx-dy*stem,my+dx*stem);
+  }
+  ctx.stroke();
+  ctx.lineWidth=1;
+  ctx.setLineDash([5,3]);
+  ctx.beginPath();
+  for(const [x,y,dx,dy,length] of edges){
+    for(const [start,end] of [[corner,length/2-halfBar],[length/2+halfBar,length-corner]]){
+      ctx.moveTo(x+dx*start,y+dy*start);
+      ctx.lineTo(x+dx*end,y+dy*end);
+    }
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
 function drawVideoOverlay(tracks, ready) {
   const c=$('video-overlay'),ctx=c.getContext('2d');
   ctx.clearRect(0,0,c.width,c.height);
@@ -76,8 +121,7 @@ function drawVideoOverlay(tracks, ready) {
   for(const t of tracks){
     for(const [box,color] of [[t.body_box,'#65df9f'],[t.head_box,'#69caff']]){
       if(!box)continue;
-      ctx.strokeStyle=color;ctx.lineWidth=1.5;
-      ctx.strokeRect(box[0],box[1],box[2]-box[0],box[3]-box[1]);
+      drawTargetBox(ctx,box,color);
     }
     const box=t.head_box||t.body_box;
     if(!box)continue;
@@ -96,7 +140,13 @@ function setSettings(s) {
   for(const key of ['self','leader','colleague','unknown','other']) $(key+'-alert').value=s[key+'_alert'];
   $('far-boundary').value=s.far_boundary;$('near-boundary').value=s.near_boundary;
   renderDistanceScale();
-  $('audio-mode').value=s.audio_mode;$('audio-device').value=String(s.audio_device);$('volume').value=s.volume;
+  $('audio-mode').value=s.audio_mode;
+  $('volume').value=s.volume;
+  for(const level of ['soft','urgent']){
+    const file=s['audio_'+level+'_file'];
+    const label=s['audio_'+level+'_label'] || (file===level+'.wav'?'内置提示音':'自定义 · '+file.slice(0,8));
+    $(level+'-label').textContent='当前：'+label;
+  }
 }
 async function loadCameras(configuredId='') {
   const items=await api('/api/cameras'); const select=$('camera-device');
@@ -106,10 +156,22 @@ async function loadCameras(configuredId='') {
   if(chosen && !items.some(d=>d.id===chosen)) select.add(new Option(`设备未连接 · ${chosen}`,chosen));
   select.value=chosen;
 }
-async function loadDevices() {
-  const items=await api('/api/audio/devices'); const select=$('audio-device');
-  const old=select.value;select.replaceChildren(new Option('请选择设备',''));
-  items.forEach(d=>select.add(new Option(d.name,String(d.id))));select.value=old;
+function renderAudioDevices(items, savedName) {
+  const select=$('audio-device');
+  const name=select.value || savedName;
+  const key=JSON.stringify([items,name]);
+  if(key===audioDevicesKey)return;
+  audioDevicesKey=key;
+  select.replaceChildren(new Option('请选择设备',''));
+  for(const device of items)select.add(new Option(device.name,device.name));
+  if(name && !items.some(d=>d.name===name))select.add(new Option(name+' · 未连接',name));
+  select.value=name;
+}
+function saveAudio(){
+  const body={audio_mode:$('audio-mode').value,volume:Number($('volume').value)};
+  if($('audio-device').value)body.audio_device_name=$('audio-device').value;
+  audioSave=audioSave.catch(()=>{}).then(()=>api('/api/settings','PATCH',body));
+  return audioSave;
 }
 async function loadPeople() {
   people=await api('/api/people');const list=$('people-list');list.replaceChildren();
@@ -154,14 +216,20 @@ async function poll() {
     else delete $('video').dataset.ready;
     $('model-state').textContent=state.models_ready?'人脸模型已就绪':'人脸模型缺失';
     $('head-model-state').textContent=state.head_model_ready?'':'头部模型缺失（请运行下载脚本）';
-    $('audio-state').textContent=state.audio.error || (state.audio.ready?'音频设备就绪':'所选音频设备不可用');
-    if(!loadedSettings){loadedSettings=true;await loadDevices();setSettings(state.settings);await loadCameras(state.settings.camera_id);}
+    $('audio-state').textContent=state.audio.error || (state.audio.mode==='off'?'已静音':state.audio.ready?'音频设备就绪':'等待所选设备重新连接');
+    renderAudioDevices(state.audio.devices,state.settings.audio_device_name);
+    if(!loadedSettings){
+      loadedSettings=true;
+      setSettings(state.settings);
+      loadCameras(state.settings.camera_id).catch(err=>toast(err.message));
+    }
     radar(cam.tracks);
     drawVideoOverlay(cam.tracks,cam.has_frame);
     const events=$('events');events.replaceChildren(...(cam.events.length?cam.events.map(ev=>{const e=document.createElement('span');e.className='event';e.textContent=`${new Date(ev.time*1000).toLocaleTimeString()} ${ev.name} · ${ev.zone} · ${ev.sound?'声音 + 视觉':'视觉'}`;return e;}):[document.createTextNode('暂无提醒')]));
     if(!eventCursorReady){lastEvent=cam.events[0]?.time||0;eventCursorReady=true;}
     else if(cam.events.length && cam.events[0].time>lastEvent){showAlert(cam.events[0]);lastEvent=cam.events[0].time;}
   }catch(err){$('state-text').textContent='连接失败';}
+  finally{setTimeout(poll,350);}
 }
 
 $('camera-start').onclick=action(async()=>{await api('/api/camera/start','POST');});
@@ -170,17 +238,37 @@ $('camera-refresh').onclick=action(async()=>{await loadCameras();toast('摄像�
 $('camera-save').onclick=action(async()=>{if(!$('camera-device').value)throw new Error('请先选择摄像头');await api('/api/settings','PATCH',{camera_id:$('camera-device').value,mirror:$('mirror').checked});toast('画面设置已应用；运行中的摄像头已重新打开');});
 $('person-form').onsubmit=action(async()=>{await api('/api/people','POST',{name:$('person-name').value,category:$('person-category').value});$('person-name').value='';await loadPeople();});
 $('save-rules').onclick=action(async()=>{await api('/api/settings','PATCH',{self_alert:$('self-alert').value,leader_alert:$('leader-alert').value,colleague_alert:$('colleague-alert').value,unknown_alert:$('unknown-alert').value,other_alert:$('other-alert').value,far_boundary:Number($('far-boundary').value),near_boundary:Number($('near-boundary').value)});toast('提醒规则已保存');});
-$('save-audio').onclick=action(async()=>{await api('/api/settings','PATCH',{audio_mode:$('audio-mode').value,audio_device:$('audio-device').value,volume:Number($('volume').value)});toast('声音设置已保存');});
+$('calibrate-seat').onclick=action(async()=>{
+  const self=currentTracks.find(t=>t.category==='self' && t.head_box);
+  if(!self)throw new Error('请坐在常用位置，等画面标出自己的姓名后再校准');
+  await api('/api/settings','PATCH',{seat_scale:self.size});
+  toast('已将当前座位设为 90 分');
+});
+for(const id of ['audio-mode','audio-device','volume'])$(id).onchange=action(saveAudio);
+$('save-audio').onclick=action(async()=>{await saveAudio();toast('声音设置已保存');});
 for(const level of ['soft','urgent']){
-  $(level+'-file').onchange=action(async()=>{const file=$(level+'-file').files[0];if(!file)return;const data=new FormData();data.append('file',file);await api(`/api/audio/upload/${level}`,'POST',data);toast('提示音已上传');});
-  $(level+'-test').onclick=action(async()=>{await api(`/api/audio/test/${level}`,'POST');toast('正在试听');});
+  $(level+'-file').onchange=action(async()=>{
+    const file=$(level+'-file').files[0];
+    if(!file)return;
+    const data=new FormData();
+    data.append('file',file);
+    const result=await api('/api/audio/upload/'+level,'POST',data);
+    $(level+'-label').textContent='当前：'+result.label;
+    $(level+'-file').value='';
+    toast('提示音已保存');
+  });
+  $(level+'-test').onclick=action(async()=>{
+    await saveAudio();
+    await api('/api/audio/test/'+level,'POST');
+    toast('正在试听');
+  });
 }
 for(const key of ['far','near'])$(key+'-boundary').oninput=()=>{
   const far=$('far-boundary'),near=$('near-boundary');
-  if(Number(far.value)>=Number(near.value)-0.04){
-    if(key==='far')far.value=(Number(near.value)-0.04).toFixed(2);
-    else near.value=(Number(far.value)+0.04).toFixed(2);
+  if(Number(far.value)>=Number(near.value)){
+    if(key==='far')far.value=(Number(near.value)-0.01).toFixed(2);
+    else near.value=(Number(far.value)+0.01).toFixed(2);
   }
   radar(currentTracks);
 };
-loadPeople().then(loadPending).catch(err=>toast(err.message));poll();setInterval(poll,650);setInterval(()=>loadPeople().then(loadPending).catch(()=>{}),10000);
+loadPeople().then(loadPending).catch(err=>toast(err.message));poll();setInterval(()=>loadPeople().then(loadPending).catch(()=>{}),10000);

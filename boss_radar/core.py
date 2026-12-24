@@ -36,6 +36,10 @@ DEFAULT_SETTINGS = {
     "volume": 0.5,
     "far_boundary": 0.48,
     "near_boundary": 0.78,
+    "seat_scale": 0.62,
+    "distance_version": 2,
+    "audio_soft_label": "",
+    "audio_urgent_label": "",
     "left_boundary": 0.36,
     "right_boundary": 0.64,
     "match_threshold": 0.48,
@@ -45,6 +49,13 @@ DEFAULT_SETTINGS = {
     "other_alert": "visual",
     "self_alert": "off",
 }
+
+
+def distance_score(size, seat_scale):
+    # Apparent size is approximately inverse to distance. Spread out the
+    # far range and reserve the last ten points for movement past the seat.
+    ratio = size / seat_scale
+    return float(np.interp(ratio, [0, 0.13, 0.32, 1, 1.6], [0, 0.1, 0.48, 0.9, 1]))
 
 
 class Store:
@@ -70,6 +81,17 @@ class Store:
                     first_seen REAL NOT NULL, last_seen REAL NOT NULL, seen_count INTEGER NOT NULL DEFAULT 1);
                 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             """)
+
+            saved = dict(db.execute("SELECT key, value FROM settings"))
+            if "distance_version" not in saved:
+                boundaries = {"distance_version": 2}
+                for key in ("far_boundary", "near_boundary"):
+                    if key in saved:
+                        boundaries[key] = round(distance_score(json.loads(saved[key]), 0.62), 2)
+                if boundaries.get("far_boundary", 0.48) >= boundaries.get("near_boundary", 0.78):
+                    boundaries = {"distance_version": 2, "far_boundary": 0.48, "near_boundary": 0.78}
+                db.executemany("INSERT OR REPLACE INTO settings VALUES (?,?)",
+                               [(k, json.dumps(v)) for k, v in boundaries.items()])
 
     @contextmanager
     def _connect(self):
@@ -211,6 +233,7 @@ class HeadEngine:
             if self.session is None:
                 options = ort.SessionOptions()
                 options.intra_op_num_threads = 2
+                options.add_session_config_entry("session.intra_op.allow_spinning", "0")
                 self.session = ort.InferenceSession(str(HEAD_MODEL), sess_options=options,
                                                     providers=["CPUExecutionProvider"])
             h, w = frame.shape[:2]

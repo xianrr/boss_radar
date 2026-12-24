@@ -11,8 +11,8 @@ import cv2
 import numpy as np
 from flask import Flask, Response, abort, jsonify, request, send_file, send_from_directory
 
-from .core import DATA, ROOT, FaceEngine, Store
-from .runtime import Audio, Camera, camera_devices
+from .core import ROOT, FaceEngine, Store
+from .runtime import Audio, Camera, camera_devices, speaker_name
 
 
 def create_app(store=None, faces=None, audio=None, camera=None):
@@ -156,7 +156,7 @@ def create_app(store=None, faces=None, audio=None, camera=None):
         try:
             editable = {"camera_index", "camera_id", "mirror", "audio_mode", "audio_device", "volume", "far_boundary", "near_boundary",
                         "left_boundary", "right_boundary", "match_threshold", "unknown_alert", "colleague_alert",
-                        "leader_alert", "other_alert", "self_alert"}
+                        "leader_alert", "other_alert", "self_alert", "seat_scale", "audio_device_name"}
             if not set(body) <= editable:
                 raise ValueError("Invalid setting")
             for key in ("far_boundary", "near_boundary", "left_boundary", "right_boundary", "match_threshold", "volume"):
@@ -178,13 +178,30 @@ def create_app(store=None, faces=None, audio=None, camera=None):
                 body["camera_index"] = selected_camera["index"]
             if "mirror" in body and not isinstance(body["mirror"], bool):
                 raise ValueError("Invalid mirror setting")
-            if "audio_device" in body:
+            if "seat_scale" in body:
+                body["seat_scale"] = float(body["seat_scale"])
+                if not 0.15 <= body["seat_scale"] <= 1:
+                    raise ValueError("请在正常坐姿下重新校准")
+            if "audio_device_name" in body:
+                name = body["audio_device_name"]
+                matches = [d for d in audio.devices() if d["name"] == name]
+                if len(matches) == 1:
+                    body["audio_device"] = str(matches[0]["id"])
+                elif name != store.settings()["audio_device_name"]:
+                    raise ValueError("设备已断开或有同名设备，请重新选择")
+            elif "audio_device" in body:
                 selected = next((d for d in audio.devices() if str(d["id"]) == str(body["audio_device"])), None)
-                body["audio_device_name"] = selected["name"] if selected else ""
+                if not selected:
+                    raise ValueError("设备已断开，保留原来的输出设置")
+                body["audio_device_name"] = selected["name"]
             merged = store.settings() | body
+            if ("audio_mode" in body or "audio_device" in body) and merged["audio_mode"] == "headphones" and speaker_name(merged["audio_device_name"]):
+                raise ValueError("仅耳机模式请选择耳机")
             if merged["far_boundary"] >= merged["near_boundary"] or merged["left_boundary"] >= merged["right_boundary"]:
                 raise ValueError("Boundary order is invalid")
             store.set_settings(body)
+            if "audio_device" in body or "audio_mode" in body:
+                audio.last_error = ""
             if "camera_id" in body:
                 camera.restart()
             return jsonify(store.settings())
@@ -209,17 +226,19 @@ def create_app(store=None, faces=None, audio=None, camera=None):
                     raise ValueError("需要最长 10 秒的 16 位 PCM WAV")
         except (wave.Error, ValueError) as exc:
             return jsonify({"error": str(exc)}), 400
-        folder = DATA / "audio"
+        folder = store.root / "audio"
         folder.mkdir(exist_ok=True)
         name = f"{uuid.uuid4().hex}.wav"
         (folder / name).write_bytes(content)
-        store.set_settings({f"audio_{level}_file": name})
-        return jsonify({"ok": True})
+        store.set_settings({f"audio_{level}_file": name, f"audio_{level}_label": file.filename})
+        return jsonify({"ok": True, "label": file.filename})
 
     @app.post("/api/audio/test/<level>")
     def test_audio(level):
         if level not in {"soft", "urgent"}:
             abort(404)
+        if store.settings()["audio_mode"] == "off":
+            return jsonify({"error": "请先选择播放模式"}), 409
         if not audio.status()["ready"]:
             return jsonify({"error": "所选音频设备不可用"}), 409
         audio.play(level)

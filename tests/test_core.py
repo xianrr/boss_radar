@@ -7,7 +7,7 @@ from unittest.mock import patch
 import numpy as np
 
 from boss_radar.app import create_app
-from boss_radar.core import ROOT, Store
+from boss_radar.core import ROOT, Store, distance_score
 from boss_radar.runtime import Audio, Camera, open_capture, proximity_from_detection, proximity_zone
 
 
@@ -120,7 +120,7 @@ class RadarTests(unittest.TestCase):
         self.assertEqual(len(tracks), 1)
         self.assertEqual(tracks[0]["body_box"], [80, 20, 240, 420])
         self.assertEqual(tracks[0]["head_box"], [105, 35, 165, 105])
-        self.assertEqual(tracks[0]["zone"], "远")
+        self.assertEqual(tracks[0]["zone"], "中")
         self.assertEqual(tracks[0]["name"], "未知")
 
     def test_head_without_body_is_tracked(self):
@@ -140,7 +140,7 @@ class RadarTests(unittest.TestCase):
         self.assertEqual(len(tracks), 1)
         self.assertIsNone(tracks[0]["body_box"])
         self.assertEqual(tracks[0]["head_box"], [300, 100, 410, 210])
-        self.assertEqual(tracks[0]["zone"], "中")
+        self.assertEqual(tracks[0]["zone"], "近")
 
     def test_recognized_face_labels_the_head_track(self):
         person_id = self.store.add_person("测试人员", "colleague")
@@ -164,6 +164,46 @@ class RadarTests(unittest.TestCase):
         self.assertEqual(len(tracks), 1)
         self.assertEqual(tracks[0]["name"], "测试人员")
         self.assertEqual(tracks[0]["head_box"], [100, 100, 180, 190])
+
+    def test_seat_calibration_and_legacy_thresholds(self):
+        with self.store._connect() as db:
+            db.execute("DELETE FROM settings WHERE key='distance_version'")
+        self.store.set_settings({"far_boundary": 0.1, "near_boundary": 0.44})
+        settings = Store(self.tmp.name).settings()
+        self.assertEqual(settings, Store(self.tmp.name).settings())
+        self.assertAlmostEqual(settings["near_boundary"], distance_score(0.44, 0.62), places=2)
+        self.assertAlmostEqual(distance_score(0.5, 0.5), 0.9)
+        self.assertGreater(distance_score(0.2, 0.62) - distance_score(0.1, 0.62), 0.2)
+
+    def test_audio_reconnect_and_saved_source(self):
+        import io
+        class FakeAudio(Audio):
+            def devices(self): return self.outputs
+        audio = FakeAudio(self.store)
+        audio.outputs = [{"id": 1, "name": "AirPods"}]
+        client = create_app(store=self.store, audio=audio).test_client()
+        self.assertEqual(client.patch("/api/settings", json={"audio_mode": "headphones",
+                         "audio_device_name": "AirPods"}).status_code, 200)
+        wav = (ROOT / "assets/audio/soft.wav").read_bytes()
+        self.assertEqual(client.post("/api/audio/upload/soft", data={"file": (io.BytesIO(wav), "test.wav")}).status_code, 200)
+        audio.outputs = [{"id": 1, "name": "屏幕"}]
+        self.assertFalse(audio.status()["ready"])
+        audio.last_error = "设备已断开"
+        audio.outputs.append({"id": 4, "name": "AirPods"})
+        self.assertEqual(audio.status()["selected"]["id"], 4)
+        self.assertEqual(audio.status()["error"], "")
+        settings = Store(self.tmp.name).settings()
+        self.assertEqual(settings["audio_soft_label"], "test.wav")
+        self.assertTrue((self.store.root / "audio" / settings["audio_soft_file"]).is_file())
+
+    def test_audio_retries_with_fresh_device_lookup_after_portaudio_error(self):
+        audio = Audio(self.store)
+        self.store.set_settings({"audio_mode": "headphones", "audio_device_name": "AirPods"})
+        with patch.object(audio, "_output", side_effect=[RuntimeError("PaErrorCode -9986"), ""]) as run, \
+                patch("boss_radar.runtime.time.sleep"):
+            audio._play("soft")
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args.args[0], "AirPods")
 
     def test_audio_does_not_switch_to_another_device(self):
         class FakeAudio(Audio):

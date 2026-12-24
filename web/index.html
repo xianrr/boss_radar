@@ -52,8 +52,8 @@
           <label>其他 <select id="other-alert"><option value="visual">仅视觉</option><option value="sound">视觉 + 声音</option><option value="off">关闭</option></select></label>
         </div>
         <div class="distance-config">
-          <strong>距离分区</strong>
-          <p class="hint">让目标站在中区或近区边界，参考实时标记拖动起点。接近度表示目标在画面中的相对大小，不是实际米数。</p>
+          <div class="panel-title"><strong>距离分区</strong><button class="ghost" id="calibrate-seat">校准座位</button></div>
+          <p class="hint">让目标站在中区或近区边界，参考实时标记拖动起点。坐在平时的位置，识别到自己后可校准为 90 分。</p>
           <div class="distance-scale" aria-label="接近度分区示意">
             <span id="far-band" class="far-band">远</span><span id="middle-band" class="middle-band">中</span><span id="near-band" class="near-band">近</span>
             <i id="distance-marker" class="distance-marker"></i>
@@ -61,21 +61,21 @@
           <div class="distance-axis"><span>远离镜头 · 0</span><span>靠近镜头 · 100</span></div>
           <p id="distance-current" class="hint">等待检测目标</p>
           <div class="distance-sliders">
-            <label><span class="distance-slider-title">中区起点 <output id="far-value"></output></span><input id="far-boundary" type="range" min="0.1" max="0.8" step="0.01"></label>
-            <label><span class="distance-slider-title">近区起点 <output id="near-value"></output></span><input id="near-boundary" type="range" min="0.2" max="0.98" step="0.01"></label>
+            <label><span class="distance-slider-title">中区起点 <output id="far-value"></output></span><input id="far-boundary" type="range" min="0" max="0.99" step="0.01"></label>
+            <label><span class="distance-slider-title">近区起点 <output id="near-value"></output></span><input id="near-boundary" type="range" min="0.01" max="1" step="0.01"></label>
           </div>
         </div>
         <button id="save-rules">保存规则</button>
       </article>
       <article class="panel">
-        <div class="panel-title"><h2>声音输出</h2><span class="subtle">仅耳机模式：设备断开即静音</span></div>
+        <div class="panel-title"><h2>声音输出</h2><span class="subtle">设备断开时保留选择，重连后恢复</span></div>
         <div class="settings-grid">
           <label>播放模式 <select id="audio-mode"><option value="off">静音</option><option value="headphones">仅指定耳机</option><option value="speaker">指定扬声器</option></select></label>
           <label>输出设备 <select id="audio-device"><option value="">请选择设备</option></select></label>
           <label>音量 <input id="volume" type="range" min="0" max="1" step="0.05"></label>
         </div>
-        <div class="audio-row"><label>一级提示音 <input type="file" id="soft-file" accept=".wav,audio/wav"></label><button class="ghost" id="soft-test">试听</button></div>
-        <div class="audio-row"><label>二级提示音 <input type="file" id="urgent-file" accept=".wav,audio/wav"></label><button class="ghost" id="urgent-test">试听</button></div>
+        <div class="audio-row"><label>一级提示音 <input type="file" id="soft-file" accept=".wav,audio/wav"></label><small class="subtle" id="soft-label"></small><button class="ghost" id="soft-test">试听</button></div>
+        <div class="audio-row"><label>二级提示音 <input type="file" id="urgent-file" accept=".wav,audio/wav"></label><small class="subtle" id="urgent-label"></small><button class="ghost" id="urgent-test">试听</button></div>
         <button id="save-audio">保存声音设置</button><p id="audio-state" class="hint"></p>
       </article>
     </section>

@@ -1,78 +1,119 @@
 from __future__ import annotations
 
+import json
+import subprocess
+import sys
 import threading
 import time
-import wave
 from collections import deque
-from pathlib import Path
 
 import cv2
-import numpy as np
 try:
     from cv2_enumerate_cameras import enumerate_cameras
 except ImportError:
     enumerate_cameras = None
 
-from .core import DATA, ROOT, FaceEngine, HeadEngine, Store
+from .core import ROOT, FaceEngine, HeadEngine, Store, distance_score
 
-try:
-    import sounddevice as sd
-except ImportError:
-    sd = None
+
+def speaker_name(name):
+    return any(word in name.lower() for word in ("扬声器", "speaker", "monitor", "显示器"))
 
 
 class Audio:
     def __init__(self, store: Store):
         self.store = store
         self.last_error = ""
+        self._devices = []
+        self._scan_at = 0
+        self._scan_lock = threading.Lock()
+        self._play_lock = threading.Lock()
+        self._pending = None
+        self._playing = False
+        self._last_device = None
+
+    def _output(self, *args):
+        result = subprocess.run([sys.executable, str(ROOT / "boss_radar" / "audio_output.py"), *args],
+                                capture_output=True, text=True, timeout=15)
+        if result.returncode:
+            raise RuntimeError(result.stderr.strip() or "音频设备初始化失败")
+        return result.stdout
 
     def devices(self):
-        if sd is None:
-            return []
-        return [{"id": i, "name": d["name"]} for i, d in enumerate(sd.query_devices()) if d["max_output_channels"] > 0]
+        with self._scan_lock:
+            if time.monotonic() >= self._scan_at:
+                try:
+                    self._devices = json.loads(self._output())
+                except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                    self._devices = []
+                    self.last_error = str(exc)
+                self._scan_at = time.monotonic() + 5
+            return self._devices
+
+    def _selected(self, settings):
+        matches = [d for d in self.devices() if d["name"] == settings["audio_device_name"]]
+        return matches[0] if len(matches) == 1 else None
 
     def status(self):
         s = self.store.settings()
         selected = self._selected(s)
-        return {"available": sd is not None, "selected": selected, "mode": s["audio_mode"],
-                "ready": s["audio_mode"] == "off" or selected is not None,
-                "error": self.last_error}
+        mode = s["audio_mode"]
+        if mode == "headphones" and selected and speaker_name(selected["name"]):
+            selected = None
+        current = (selected["name"], selected["id"]) if selected else None
+        if current and current != self._last_device:
+            self.last_error = ""
+        self._last_device = current
+        return {"available": bool(self._devices), "devices": self._devices, "selected": selected, "mode": mode,
+                "ready": mode == "off" or selected is not None,
+                "error": self.last_error if mode != "off" else ""}
 
     def play(self, level):
-        threading.Thread(target=self._play, args=(level,), daemon=True).start()
+        # Keep only the most recent pending alert and avoid competing streams.
+        with self._play_lock:
+            self._pending = level
+            if self._playing:
+                return
+            self._playing = True
+        threading.Thread(target=self._drain, daemon=True).start()
 
-    def _selected(self, settings):
-        return next((d for d in self.devices() if str(d["id"]) == str(settings["audio_device"])
-                     and d["name"] == settings["audio_device_name"]), None)
+    def _drain(self):
+        while True:
+            with self._play_lock:
+                level, self._pending = self._pending, None
+                if level is None:
+                    self._playing = False
+                    return
+            try:
+                self._play(level)
+                self.last_error = ""
+            except Exception as exc:
+                self.last_error = str(exc)
+                self._scan_at = 0
 
     def _play(self, level):
         s = self.store.settings()
         if s["audio_mode"] == "off":
             return
-        selected = self._selected(s)
-        if not selected or sd is None:
-            self.last_error = "所选音频设备已断开；声音提示保持静音"
-            return
-        key = "audio_urgent_file" if level == "urgent" else "audio_soft_file"
-        name = s[key]
-        if not name:
-            self.last_error = "请先上传提示音 WAV 文件"
-            return
-        path = ROOT / "assets" / "audio" / name if name in {"soft.wav", "urgent.wav"} else DATA / "audio" / name
+        device = s["audio_device_name"]
+        if not device:
+            raise ValueError("请先选择输出设备")
+        if s["audio_mode"] == "headphones" and speaker_name(device):
+            raise ValueError("仅耳机模式请选择耳机")
+        name = s[f"audio_{level}_file"]
+        folder = ROOT / "assets" if name in {"soft.wav", "urgent.wav"} else self.store.root
+        path = folder / "audio" / name
         if not path.is_file():
-            self.last_error = "提示音文件不存在"
-            return
+            raise ValueError("提示音文件不存在")
         try:
-            with wave.open(str(path), "rb") as wav:
-                channels, rate, width, frames = wav.getnchannels(), wav.getframerate(), wav.getsampwidth(), wav.getnframes()
-                if width != 2 or channels not in (1, 2) or frames > rate * 10:
-                    raise ValueError("仅支持最长 10 秒的 16 位 PCM WAV")
-                samples = np.frombuffer(wav.readframes(frames), dtype="<i2").astype(np.float32) / 32768
-                samples = samples.reshape(-1, channels) * float(s["volume"])
-            sd.play(samples, rate, device=selected["id"], blocking=True)
-            self.last_error = ""
-        except Exception as exc:
-            self.last_error = str(exc)
+            self._output(device, str(path), str(s["volume"]))
+        except RuntimeError as exc:
+            if "-9986" not in str(exc):
+                raise
+            # Bluetooth may still be negotiating a new audio format.
+            # Reinitialize PortAudio and resolve the device again.
+            time.sleep(0.5)
+            self._output(device, str(path), str(s["volume"]))
 
 
 def overlap(a, b):
@@ -178,6 +219,7 @@ class Camera:
         self.tracks = {}
         self.events = deque(maxlen=30)
         self.next_id = 1
+        cv2.setNumThreads(2)
         self.hog = cv2.HOGDescriptor()
         self.hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
 
@@ -230,14 +272,15 @@ class Camera:
         s = self.store.settings()
         result = []
         for t in self.tracks.values():
-            if now - t["last"] > 2 or t.get("observations", 2) < 2:
+            if now - t["last"] > 1 or t.get("observations", 2) < 2:
                 continue
-            x = (t["box"][0] + t["box"][2]) / 2 / 640
-            proximity = t["proximity"]
+            anchor = t["head_box"] or t["box"]
+            x = (anchor[0] + anchor[2]) / 2 / 640
+            proximity = distance_score(t["size"], s["seat_scale"])
             direction = "左" if x < s["left_boundary"] else "右" if x > s["right_boundary"] else "中"
             zone = ["远", "中", "近"][proximity_zone(proximity, s)]
             p = self.store.person(t["person_id"]) if t["person_id"] else None
-            result.append({"id": t["id"], "x": x, "proximity": round(proximity, 3), "direction": direction, "zone": zone,
+            result.append({"id": t["id"], "x": x, "size": round(t["size"], 3), "proximity": round(proximity, 3), "direction": direction, "zone": zone,
                            "body_box": t.get("body_box"), "head_box": t.get("head_box"),
                            "name": p["name"] if p else "未知", "category": p["category"] if p else "unknown",
                            "confidence": round(t["score"], 3)})
@@ -269,7 +312,9 @@ class Camera:
         with self.lock:
             if self.running:
                 self.active_device = device or {"index": index, "id": "", "name": f"编号 {index}"}
-        frame_number = 0
+        next_detection = 0
+        next_preview = 0
+        next_body = 0
         failed_reads = 0
         try:
             while self.running:
@@ -286,18 +331,23 @@ class Camera:
                     time.sleep(0.1)
                     continue
                 failed_reads = 0
+                now = time.monotonic()
+                if now < next_preview:
+                    continue
+                next_preview = now + 1 / 12
                 frame = cv2.resize(frame, (640, 480))
                 if self.store.settings()["mirror"]:
                     frame = cv2.flip(frame, 1)
-                frame_number += 1
-                with self.lock:
-                    if frame_number % 5 == 0:
-                        self._process(frame)
+                if now >= next_detection:
+                    next_detection = now + 1 / 3
+                    self._process(frame, detect_body=now >= next_body)
+                    if now >= next_body:
+                        next_body = now + 0.65
                 ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 76])
                 if ok:
                     with self.lock:
                         self.latest_jpg = buf.tobytes()
-                time.sleep(0.015)
+
         except Exception as exc:
             self.error = f"摄像头处理出错：{exc}"
         finally:
@@ -308,12 +358,14 @@ class Camera:
                 self.tracks.clear()
                 self.active_device = None
 
-    def _process(self, frame):
+    def _process(self, frame, detect_body=True):
         # HOG gives early person detection; a visible face can also create a track
         # when HOG misses a partially visible approaching person.
-        small = cv2.resize(frame, (320, 240))
-        boxes, _ = self.hog.detectMultiScale(small, winStride=(8, 8), padding=(4, 4), scale=1.07)
-        bodies = [[int(2*x), int(2*y), int(2*(x+w)), int(2*(y+h))] for x, y, w, h in boxes]
+        bodies = []
+        if detect_body:
+            small = cv2.resize(frame, (320, 240))
+            boxes, _ = self.hog.detectMultiScale(small, winStride=(8, 8), padding=(4, 4), scale=1.12)
+            bodies = [[int(2*x), int(2*y), int(2*(x+w)), int(2*(y+h))] for x, y, w, h in boxes]
         face_rows = self.faces.detect(frame)
         detections = [{"box": b, "body_box": b, "head_box": None, "face": None} for b in bodies]
         for head in self.heads.detect(frame):
@@ -339,12 +391,20 @@ class Camera:
             elif match["head_box"] is None:
                 match["head_box"] = face_box
             match["face"] = face
+        settings = self.store.settings()
         samples = self.store.face_samples() if face_rows else []
-        used = set()
         now = time.monotonic()
+        with self.lock:
+            if self.worker is not None and not self.running:
+                return
+            self._update_tracks(detections, settings, samples, frame, detect_body, now)
+
+    def _update_tracks(self, detections, settings, samples, frame, detect_body, now):
+        used = set()
         for d in detections:
             candidates = [(detection_overlap(d, t), key) for key, t in self.tracks.items() if key not in used and now - t["last"] < 2]
             score, key = max(candidates, default=(0, None))
+            measured = proximity_from_detection(d)
             if score < 0.18:
                 key = self.next_id
                 self.next_id += 1
@@ -352,37 +412,40 @@ class Camera:
                                     "head_box": d["head_box"], "last": now, "seen": 0,
                                     "observations": 0,
                                     "person_id": None, "score": 0, "votes": deque(maxlen=5),
-                                    "proximity": proximity_from_detection(d),
+                                    "size": measured, "proximity": distance_score(measured, settings["seat_scale"]),
                                     "alert_zone": -1, "alert_identity": None,
                                     "pending_saved": False, "first": now}
             t = self.tracks[key]
             used.add(key)
-            t["box"], t["body_box"], t["head_box"], t["last"] = d["box"], d["body_box"], d["head_box"], now
+            if detect_body or d["body_box"] is not None:
+                t["body_box"] = d["body_box"]
+            t["box"], t["head_box"], t["last"] = d["box"], d["head_box"], now
             t["observations"] += 1
-            measured = proximity_from_detection(d)
-            alpha = 0.5 if measured > t["proximity"] else 0.25
-            t["proximity"] += alpha * (measured - t["proximity"])
-            if d["face"] is not None:
+            alpha = 0.6 if measured > t["size"] else 0.4
+            t["size"] += alpha * (measured - t["size"])
+            t["proximity"] = distance_score(t["size"], settings["seat_scale"])
+            if d["face"] is not None and now >= t.get("next_match", 0):
                 crop, vector = self.faces.embedding(frame, d["face"])
-                person_id, confidence = self.faces.best_match(vector, samples, float(self.store.settings()["match_threshold"]))
+                person_id, confidence = self.faces.best_match(vector, samples, float(settings["match_threshold"]))
                 t["votes"].append(person_id)
                 t["score"] = confidence
                 t["seen"] += 1
                 if person_id and list(t["votes"]).count(person_id) >= 3:
                     t["person_id"] = person_id
+                    t["next_match"] = now + 2
                 if not t["person_id"] and not t["pending_saved"] and t["seen"] >= 3 and now - t["first"] >= 0.8:
                     if self.faces.quality(frame, d["face"]):
                         self.store.add_pending(crop, vector)
                         t["pending_saved"] = True
-            self._alert(t)
+            self._alert(t, settings)
         for key in list(self.tracks):
             if now - self.tracks[key]["last"] > 3:
                 del self.tracks[key]
 
-    def _alert(self, track):
+    def _alert(self, track, settings=None):
         if track.get("observations", 2) < 2:
             return
-        s = self.store.settings()
+        s = settings or self.store.settings()
         zone = proximity_zone(track["proximity"], s)
         identity = track["person_id"] or "unknown"
         if zone < track["alert_zone"] or (zone == track["alert_zone"] and identity == track.get("alert_identity")):
@@ -394,10 +457,11 @@ class Camera:
         rule = s[f"{category}_alert"]
         if rule == "off":
             return
+        anchor = track.get("head_box") or track["box"]
         event = {"time": time.time(), "name": p["name"] if p else "未知", "category": category,
                  "zone": ["远", "中", "近"][zone], "sound": rule == "sound" and zone >= 1,
-                 "direction": "左" if (track["box"][0] + track["box"][2]) / 1280 < s["left_boundary"] else
-                              "右" if (track["box"][0] + track["box"][2]) / 1280 > s["right_boundary"] else "中"}
+                 "direction": "左" if (anchor[0] + anchor[2]) / 1280 < s["left_boundary"] else
+                              "右" if (anchor[0] + anchor[2]) / 1280 > s["right_boundary"] else "中"}
         with self.lock:
             self.events.appendleft(event)
         if event["sound"]:
