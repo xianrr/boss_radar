@@ -121,6 +121,40 @@ class RadarTests(unittest.TestCase):
             self.assertEqual(client.get("/api/recognitions?method=face").json["total"], 1)
             self.assertEqual(client.get("/api/pending").json, [])
 
+    def test_sample_correction_and_visit_images(self):
+        camera = Camera(self.store, None, Audio(self.store))
+        client = create_app(store=self.store, camera=camera).test_client()
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        sample = (frame[:64, :48], np.ones(2))
+        first, second = [self.store.add_person(name, "colleague") for name in ("甲", "乙")]
+        tracks = [dict(box=[left, 10, left+60, 200], person_id=None, proximity=.5,
+                       alert_zone=-1, alert_identity=None) for left in (10, 320)]
+        for track in tracks:
+            camera._alert(track, frame=frame)
+        visit, other = ["/api/visits/"+str(t["visit_id"]) for t in tracks]
+        group = self.store.save_visit(face=sample, body=sample, visit_id=tracks[0]["visit_id"])
+        client.post(f"/api/pending/{group}/assign", json={"person_id": first})
+        camera._alert(dict(tracks[0], proximity=.9))
+        self.assertEqual([r["name"] for r in client.get(visit).json], ["甲", "甲"])
+        self.assertEqual(client.get(other).json[0]["name"], "未知")
+        self.assertEqual(client.get(visit+"/image").mimetype, "image/jpeg")
+        url = f"/api/people/{first}/samples"
+        self.assertEqual(client.get(url).json[0]["kinds"], ["face", "body"])
+        with client.get(f"{url}/{group}/body") as response:
+            self.assertEqual(response.status_code, 200)
+        client.patch(f"{url}/{group}", json={"person_id": second})
+        self.assertEqual(client.get(visit).json[0]["name"], "乙")
+        self.assertEqual(self.store.face_samples()[0][1]["id"], second)
+        self.assertEqual(client.patch(f"{url}/{group}", json={"person_id": None}).status_code, 404)
+        client.patch(f"/api/people/{second}/samples/{group}", json={"person_id": None})
+        self.assertEqual(client.get(visit).json[0]["name"], "未知")
+        self.assertEqual(self.store.pending()[0]["id"], group)
+        client.patch(visit, json={"person_id": first})
+        self.store.assign_pending(group, second)
+        self.assertEqual(client.get(visit).json[0]["name"], "甲")
+        client.delete("/api/approaches")
+        self.assertEqual(client.get(visit+"/image").status_code, 404)
+
     def test_review_unknown_face_then_assign_to_person(self):
         person_id = self.store.add_person("王经理", "leader")
         vector = np.zeros(128, dtype=np.float32)

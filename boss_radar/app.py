@@ -94,6 +94,49 @@ def create_app(store=None, faces=None, audio=None, camera=None):
     def visit_details(visit_id):
         return jsonify(store.visit_details(visit_id))
 
+    @app.get("/api/visits/<int:visit_id>/image")
+    def visit_image(visit_id):
+        image = store.visit_image(visit_id)
+        if not image:
+            abort(404)
+        return Response(image, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    def selected_person():
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or "person_id" not in body:
+            abort(400)
+        value = body["person_id"]
+        if value is not None and (not isinstance(value, str) or not value):
+            abort(400)
+        return value
+
+    @app.patch("/api/visits/<int:visit_id>")
+    def correct_visit(visit_id):
+        try:
+            store.correct_visit(visit_id, selected_person())
+        except KeyError:
+            abort(404)
+        return jsonify({"ok": True})
+
+    @app.get("/api/people/<owner>/samples")
+    def samples(owner):
+        return jsonify(store.sample_groups(owner))
+
+    @app.get("/api/people/<owner>/samples/<group_id>/<kind>")
+    def sample_image(owner, group_id, kind):
+        path = store.sample_image(owner, group_id, kind)
+        if not path or not path.is_file():
+            abort(404)
+        return send_file(path, mimetype="image/jpeg", max_age=0)
+
+    @app.patch("/api/people/<owner>/samples/<group_id>")
+    def move_sample(owner, group_id):
+        try:
+            store.move_group(owner, group_id, selected_person())
+        except KeyError:
+            abort(404)
+        return jsonify({"ok": True})
+
     @app.get("/api/recognitions/<int:key>/image")
     def recognition_image(key):
         image = store.recognition_image(key)
@@ -127,6 +170,13 @@ def create_app(store=None, faces=None, audio=None, camera=None):
     def cameras():
         return jsonify(camera_devices())
 
+    @app.get("/camera-frame.jpg")
+    def camera_frame():
+        with camera.lock:
+            jpg = camera.latest_jpg
+        return Response(jpg or b"", status=200 if jpg else 503, mimetype="image/jpeg",
+                        headers={"Cache-Control": "no-store"})
+
     @app.get("/video")
     def video():
         def stream():
@@ -136,7 +186,8 @@ def create_app(store=None, faces=None, audio=None, camera=None):
                     jpg = camera.latest_jpg
                 if jpg and jpg is not previous:
                     previous = jpg
-                    yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n"
+                    yield (f"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(jpg)}\r\n\r\n".encode()
+                           + jpg + b"\r\n")
                 time.sleep(0.08)
         return Response(stream(), mimetype="multipart/x-mixed-replace; boundary=frame")
 

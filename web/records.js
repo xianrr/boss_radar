@@ -1,4 +1,48 @@
 let people = [];
+function personChoice(emptyLabel, exclude) {
+  const select=document.createElement('select');
+  select.setAttribute('aria-label','更正人员');
+  select.add(new Option('选择操作','',true,true));
+  select.options[0].disabled=true;
+  people.filter(p=>p.id!==exclude).forEach(p=>select.add(new Option('关联到 '+p.name,p.id)));
+  select.add(new Option(emptyLabel,'unassign'));
+  return select;
+}
+
+async function showSamples(person, panel) {
+  const base='/api/people/'+person.id+'/samples';
+  const groups=await api(base);
+  panel.replaceChildren();
+  for(const group of groups){
+    const card=document.createElement('article');
+    card.className='pending-item';
+    const images=document.createElement('div');
+    images.className='pending-samples';
+    const url=base+'/'+group.id;
+    for(const kind of group.kinds){
+      const img=document.createElement('img');
+      img.src=url+'/'+kind;
+      img.alt=kind==='face'?'人脸样本':'人体样本';
+      img.loading='lazy';
+      images.append(img);
+    }
+    const time=document.createElement('small');
+    time.textContent='录入于 '+dateText(group.time);
+    const select=personChoice('退回待维护',person.id);
+    const save=document.createElement('button');
+    save.textContent='应用更正';
+    save.onclick=action(async()=>{
+      if(!select.value)throw new Error('请先选择操作');
+      await api(url,'PATCH',{person_id:select.value==='unassign'?null:select.value});
+      await loadPeople();
+      toast('样本关联已更新');
+    });
+    card.append(images,time,select,save);
+    panel.append(card);
+  }
+  if(!groups.length)panel.textContent='暂无关联样本';
+}
+
 async function loadPeople() {
   people=await api('/api/people');
   const list=$('people-list');
@@ -30,7 +74,17 @@ async function loadPeople() {
     const edit=document.createElement('select');[['self','自己'],['leader','领导'],['colleague','同事'],['other','其他']].forEach(([v,n])=>edit.add(new Option(n,v)));edit.value=p.category;
     edit.onchange=action(async()=>{await api(`/api/people/${p.id}`,'PATCH',{category:edit.value});await loadPeople();});
     const del=document.createElement('button');del.textContent='删除';del.className='danger';del.onclick=action(async()=>{if(confirm(`删除 ${p.name} 及其人脸和人体样本？`)){await api(`/api/people/${p.id}`,'DELETE');await loadPeople();}});
-    actions.append(edit,del);row.append(info,actions);list.append(row);
+    const inspect=document.createElement('button');
+    inspect.textContent='查看关联样本';
+    const panel=document.createElement('div');
+    panel.className='sample-panel';
+    panel.hidden=true;
+    inspect.onclick=action(async()=>{
+      if(panel.hidden)await showSamples(p,panel);
+      panel.hidden=!panel.hidden;
+      inspect.textContent=panel.hidden?'查看关联样本':'收起样本';
+    });
+    actions.append(inspect,edit,del);row.append(info,actions);list.append(row,panel);
   }
   if(!people.length)list.textContent='先增加人员，再上传正脸照或单人全身照。';
 }
@@ -111,7 +165,26 @@ async function expandVisit(visit, row, button) {
         motionNames[item.motion]??'—',levelNames[item.level]]);
       line.lastElementChild.dataset.level=item.level;
     }
-    cell.append(table);
+    if(visit.has_image){
+      const image=document.createElement('img');
+      image.src='/api/visits/'+visit.id+'/image';
+      image.alt='此次经过的截图';
+      image.className='visit-image';
+      cell.append(image);
+    }else cell.append(document.createTextNode('此记录未保存截图'));
+    const controls=document.createElement('div');
+    controls.className='row-actions';
+    const select=personChoice('设为未知');
+    const save=document.createElement('button');
+    save.textContent='更正本次记录';
+    save.onclick=action(async()=>{
+      if(!select.value)throw new Error('请先选择人员');
+      await api('/api/visits/'+visit.id,'PATCH',{person_id:select.value==='unassign'?null:select.value});
+      await loadPage(page);
+      toast('本次经过及明细已更新');
+    });
+    controls.append(select,save);
+    cell.append(controls,table);
     row.after(detailRow);
     button.setAttribute('aria-expanded','true');
     button.textContent='收起';
@@ -240,6 +313,9 @@ async function init(){
     setInterval(()=>{
       if(!$('pending-list').contains(document.activeElement))loadPending().catch(()=>{});
     },5000);
-  }else await setupRecords();
+  }else {
+    if(pageName==='history')people=await api('/api/people');
+    await setupRecords();
+  }
 }
 init().catch(err=>toast(err.message));

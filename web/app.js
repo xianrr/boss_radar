@@ -310,6 +310,44 @@ async function refreshCounts(){
   $('active-count').textContent=counts.active_visits+' 人在场';
 }
 
+// Safari displays a sequence of complete JPEGs. Keep the last decoded frame
+// visible while the next one loads, with at most one request in flight.
+const useStillFrames=/AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|Edg/.test(navigator.userAgent);
+let cameraHasFrame=false;
+let previewTimer;
+function nextStillFrame(){
+  if(!cameraHasFrame || document.hidden){previewTimer=null;return;}
+  const next=new Image();
+  next.onload=()=>{
+    if(cameraHasFrame && !document.hidden){
+      next.id='video';
+      next.alt='实时摄像头画面';
+      next.dataset.ready='1';
+      $('video').replaceWith(next);
+    }
+    previewTimer=setTimeout(nextStillFrame,120);
+  };
+  next.onerror=()=>{
+    delete $('video').dataset.ready;
+    previewTimer=setTimeout(nextStillFrame,600);
+  };
+  next.src='/camera-frame.jpg?t='+Date.now();
+}
+function updatePreview(ready){
+  cameraHasFrame=ready;
+  const img=$('video');
+  if(!ready){delete img.dataset.ready;return;}
+  if(useStillFrames){
+    if(previewTimer==null && !document.hidden){
+      previewTimer=true;
+      nextStillFrame();
+    }
+  }else{
+    if(!img.hasAttribute('src'))img.src='/video';
+    img.dataset.ready='1';
+  }
+}
+
 async function poll() {
   try{
     const state=await api('/api/status');const cam=state.camera;
@@ -317,8 +355,7 @@ async function poll() {
     $('state-text').textContent=cam.running?(cam.has_frame?'摄像头运行中':'正在连接摄像头'):'摄像头未运行';
     $('camera-active').textContent=cam.active_device?`正在使用：${cam.active_device.name} · ${cam.active_device.id}`:'';
     $('camera-error').textContent=cam.error || '';
-    if(cam.has_frame)$('video').dataset.ready='1';
-    else delete $('video').dataset.ready;
+    updatePreview(cam.has_frame);
     $('head-model-state').textContent=state.head_model_ready?'':'头部模型缺失（请运行下载脚本）';
     $('audio-state').textContent=state.audio.error || (state.audio.mode==='off'?'已静音':state.audio.ready?'音频设备就绪':'等待所选设备重新连接');
     renderAudioDevices(state.audio.devices,state.settings.audio_device_name);
@@ -338,7 +375,7 @@ async function poll() {
     lastEvent=cam.events[0]?.time||0;
     eventCursorReady=true;
     radar(cam.tracks);
-    drawVideoOverlay(cam.tracks,cam.has_frame);
+    drawVideoOverlay(cam.tracks,$('video').hasAttribute('data-ready'));
   }catch(err){$('state-text').textContent='连接失败';}
   finally{setTimeout(poll,350);}
 }

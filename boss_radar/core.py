@@ -138,6 +138,17 @@ class Store:
             if "source" not in columns:
                 db.execute("ALTER TABLE approaches ADD COLUMN source TEXT")
             db.execute("CREATE INDEX IF NOT EXISTS approach_details ON approaches(visit_id,time,id)")
+            if "pending_id" not in {r["name"] for r in db.execute("PRAGMA table_info(visits)")}:
+                db.execute("ALTER TABLE visits ADD COLUMN pending_id TEXT")
+            db.execute("CREATE INDEX IF NOT EXISTS visit_pending ON visits(pending_id)")
+            db.execute("""CREATE TABLE IF NOT EXISTS visit_images (
+                visit_id INTEGER PRIMARY KEY REFERENCES visits(id) ON DELETE CASCADE, image BLOB NOT NULL)""")
+            for table in ("faces", "bodies"):
+                if "group_id" not in {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}:
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN group_id TEXT")
+                    # Assigned crops retain their original pending UUID in the filename.
+                    db.execute(f"""UPDATE {table} SET group_id=CASE
+                        WHEN file GLOB 'pending/*_sample.jpg' THEN substr(file,9,32) ELSE id END""")
             saved = dict(db.execute("SELECT key, value FROM settings"))
             if "distance_version" not in saved:
                 boundaries = {"distance_version": 2}
@@ -189,12 +200,28 @@ class Store:
                     raise ValueError(f"Unknown setting: {key}")
                 db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (key, json.dumps(value)))
 
-    def record_approach(self, record, visit_id=None):
+    def record_approach(self, record, visit_id=None, pending_id=None, image=None):
         with self.lock, self._connect() as db:
             if visit_id is None:
-                visit_id = db.execute("""INSERT INTO visits(name,category,started,entry_direction,entry_offset,source)
-                    VALUES (:name,:category,:time,:direction,:offset_pct,:source)""", record).lastrowid
-            elif record["event"] == "disappeared":
+                if pending_id:
+                    # An assignment can finish between saving a sample and opening its visit.
+                    owner = db.execute("""SELECT p.name,p.category FROM people p JOIN
+                        (SELECT person_id FROM faces WHERE group_id=? UNION SELECT person_id FROM bodies WHERE group_id=?) s
+                        ON s.person_id=p.id""", (pending_id, pending_id)).fetchone()
+                    if owner:
+                        record = dict(record, **dict(owner), source="manual")
+                visit_id = db.execute("""INSERT INTO visits(name,category,started,entry_direction,entry_offset,source,pending_id)
+                    VALUES (:name,:category,:time,:direction,:offset_pct,:source,:pending_id)""",
+                    dict(record, pending_id=pending_id)).lastrowid
+                if image is not None and image.size:
+                    ok, jpg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 75])
+                    if ok:
+                        db.execute("INSERT INTO visit_images VALUES (?,?)", (visit_id, jpg.tobytes()))
+            else:
+                stored = db.execute("SELECT name,category,source FROM visits WHERE id=?", (visit_id,)).fetchone()
+                if stored and stored["source"] == "manual":
+                    record = dict(record, **dict(stored))
+            if record["event"] == "disappeared":
                 db.execute("""UPDATE visits SET ended=:time,exit_direction=:direction,exit_offset=:offset_pct
                     WHERE id=:visit_id""", dict(record, visit_id=visit_id))
             if record["event"] != "appeared":
@@ -231,7 +258,7 @@ class Store:
         where = " WHERE " + " AND ".join(conditions) if conditions else ""
         with self.lock, self._connect() as db:
             total = db.execute("SELECT count(*) FROM visits v" + where, params).fetchone()[0]
-            rows = db.execute("""SELECT v.*, ended-started AS duration,
+            rows = db.execute("""SELECT v.*, ended-started AS duration, EXISTS(SELECT 1 FROM visit_images WHERE visit_id=v.id) AS has_image,
                 (SELECT count(*) FROM approaches WHERE visit_id=v.id) AS detail_count
                 FROM visits v""" + where + " ORDER BY coalesce(started,ended) DESC,v.id DESC LIMIT ? OFFSET ?",
                 [*params, size, (page - 1)*size])
@@ -377,8 +404,8 @@ class Store:
         with self.lock, self._connect() as db:
             if not cv2.imwrite(str(self.root / rel), image):
                 raise OSError("Could not save sample")
-            db.execute(f"INSERT INTO {table} VALUES (?,?,?,?,?)",
-                       (sample_id, person_id, rel, json.dumps(embedding.tolist()), time.time()))
+            db.execute(f"INSERT INTO {table}(id,person_id,file,embedding,created_at,group_id) VALUES (?,?,?,?,?,?)",
+                       (sample_id, person_id, rel, json.dumps(embedding.tolist()), time.time(), sample_id))
         return sample_id
 
     def face_samples(self):
@@ -404,7 +431,7 @@ class Store:
     def add_pending(self, image, embedding):
         return self.save_visit(face=(image, embedding))
 
-    def save_visit(self, item_id=None, *, face=None, body=None):
+    def save_visit(self, item_id=None, *, face=None, body=None, visit_id=None):
         """Update just this track's best samples. A deleted visit stays deleted."""
         now = time.time()
         with self.lock, self._connect() as db:
@@ -413,6 +440,8 @@ class Store:
                 db.execute("INSERT INTO pending(id,first_seen,last_seen) VALUES (?,?,?)", (item_id, now, now))
             elif not db.execute("SELECT 1 FROM pending WHERE id=?", (item_id,)).fetchone():
                 return item_id
+            if visit_id is not None:
+                db.execute("UPDATE visits SET pending_id=? WHERE id=? AND source IS NOT 'manual'", (item_id, visit_id))
             for prefix, sample in (("", face), ("body_", body)):
                 if sample is None:
                     continue
@@ -439,9 +468,74 @@ class Store:
                 raise KeyError(item_id)
             for table, prefix in (("faces", ""), ("bodies", "body_")):
                 if row[prefix+"file"]:
-                    db.execute(f"INSERT INTO {table} VALUES (?,?,?,?,?)",
-                               (uuid.uuid4().hex, person_id, row[prefix+"file"], row[prefix+"embedding"], time.time()))
+                    db.execute(f"INSERT INTO {table}(id,person_id,file,embedding,created_at,group_id) VALUES (?,?,?,?,?,?)",
+                               (uuid.uuid4().hex, person_id, row[prefix+"file"], row[prefix+"embedding"], time.time(), item_id))
+            self._label_group_visits(db, item_id, person_id)
             db.execute("DELETE FROM pending WHERE id=?", (item_id,))
+
+    def _label_group_visits(self, db, group_id, person_id):
+        person = db.execute("SELECT name,category FROM people WHERE id=?", (person_id,)).fetchone()
+        for visit in db.execute("SELECT id FROM visits WHERE pending_id=?", (group_id,)):
+            self._label_visit(db, visit["id"], person)
+
+    @staticmethod
+    def _label_visit(db, visit_id, person):
+        values = (person["name"], person["category"], visit_id) if person else ("未知", "unknown", visit_id)
+        db.execute("UPDATE visits SET name=?,category=?,source='manual' WHERE id=?", values)
+        db.execute("UPDATE approaches SET name=?,category=?,source='manual' WHERE visit_id=?", values)
+
+    def correct_visit(self, visit_id, person_id):
+        with self.lock, self._connect() as db:
+            person = db.execute("SELECT name,category FROM people WHERE id=?", (person_id,)).fetchone()
+            if (person_id and not person) or not db.execute("SELECT 1 FROM visits WHERE id=?", (visit_id,)).fetchone():
+                raise KeyError(visit_id)
+            self._label_visit(db, visit_id, person)
+            db.execute("UPDATE visits SET pending_id=NULL WHERE id=?", (visit_id,))
+
+    def visit_image(self, visit_id):
+        with self.lock, self._connect() as db:
+            row = db.execute("SELECT image FROM visit_images WHERE visit_id=?", (visit_id,)).fetchone()
+            return row[0] if row else None
+
+    def sample_groups(self, person_id):
+        groups = {}
+        with self.lock, self._connect() as db:
+            for table, kind in (("faces", "face"), ("bodies", "body")):
+                for row in db.execute(f"SELECT group_id,created_at FROM {table} WHERE person_id=?", (person_id,)):
+                    group = groups.setdefault(row["group_id"], {"id": row["group_id"], "time": row["created_at"], "kinds": []})
+                    group["kinds"].append(kind)
+        return sorted(groups.values(), key=lambda g: g["time"], reverse=True)
+
+    def sample_image(self, person_id, group_id, kind):
+        table = {"face": "faces", "body": "bodies"}.get(kind)
+        if table:
+            with self.lock, self._connect() as db:
+                row = db.execute(f"SELECT file FROM {table} WHERE person_id=? AND group_id=?", (person_id, group_id)).fetchone()
+                if row:
+                    return self.root / row[0]
+
+    def move_group(self, owner, group_id, target):
+        with self.lock, self._connect() as db:
+            if target and not db.execute("SELECT 1 FROM people WHERE id=?", (target,)).fetchone():
+                raise KeyError(target)
+            found = False
+            for table, prefix in (("faces", ""), ("bodies", "body_")):
+                row = db.execute(f"SELECT * FROM {table} WHERE group_id=? AND person_id=?", (group_id, owner)).fetchone()
+                if not row:
+                    continue
+                if target:
+                    db.execute(f"UPDATE {table} SET person_id=? WHERE id=?", (target, row["id"]))
+                else:
+                    if not found:
+                        db.execute("INSERT INTO pending(id,first_seen,last_seen) VALUES (?,?,?)",
+                                   (group_id, row["created_at"], time.time()))
+                    db.execute(f"UPDATE pending SET {prefix}file=?,{prefix}embedding=? WHERE id=?",
+                               (row["file"], row["embedding"], group_id))
+                    db.execute(f"DELETE FROM {table} WHERE id=?", (row["id"],))
+                found = True
+            if not found:
+                raise KeyError(group_id)
+            self._label_group_visits(db, group_id, target)
 
     def delete_pending(self, item_id):
         with self.lock, self._connect() as db:

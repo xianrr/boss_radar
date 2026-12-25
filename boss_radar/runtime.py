@@ -509,7 +509,7 @@ class Camera:
                 if body_samples is None and t["body_box"] and self.bodies.ready and now >= t.get("next_body_match", 0):
                     body_samples = self.store.body_samples()
                 self._review_samples(t, frame, face_sample, now, body_samples, detect_heads)
-            self._alert(t, settings)
+            self._alert(t, settings, frame)
 
     def _review_samples(self, track, frame, face_sample, now, body_samples, detect_heads):
         body_sample = None
@@ -553,7 +553,7 @@ class Camera:
             body_sample = track.get("best_body")
         if face_sample or body_sample:
             track["pending_id"] = self.store.save_visit(
-                track.get("pending_id"), face=face_sample, body=body_sample)
+                track.get("pending_id"), face=face_sample, body=body_sample, visit_id=track.get("visit_id"))
             track.pop("best_face", None)
             track.pop("best_body", None)
 
@@ -601,7 +601,7 @@ class Camera:
             return True
         return current["time"] - previous["time"] >= 10
 
-    def _alert(self, track, settings=None):
+    def _alert(self, track, settings=None, frame=None):
         if track.get("observations", 2) < 2:
             return
         s = settings or self.store.settings()
@@ -637,7 +637,11 @@ class Camera:
             if not previous or level != "none" or self._detail_changed(previous, record):
                 if previous:
                     record["motion"] = visit_motion(previous["proximity"], record["proximity"])
-                track["visit_id"] = self.store.record_approach(record, track.get("visit_id"))
+                image = None
+                if first and frame is not None:
+                    x1, y1, x2, y2 = track.get("body_box") or track["box"]
+                    image = frame[max(0, y1):max(0, y2), max(0, x1):max(0, x2)]
+                track["visit_id"] = self.store.record_approach(record, track.get("visit_id"), track.get("pending_id"), image)
                 track["last_detail"] = record
                 self.history_id += 1
         if level != "none":
