@@ -34,6 +34,13 @@ def create_app(store=None, faces=None, audio=None, camera=None):
             if origin and origin not in {f"http://{request.host}"}:
                 abort(403)
 
+    @app.get("/people")
+    @app.get("/pending")
+    @app.get("/recognitions")
+    @app.get("/history")
+    def records():
+        return send_from_directory(ROOT / "web", "records.html")
+
     @app.get("/")
     def home():
         return send_from_directory(ROOT / "web", "index.html")
@@ -57,10 +64,12 @@ def create_app(store=None, faces=None, audio=None, camera=None):
     def clear_approaches():
         return jsonify({"deleted": camera.clear_history()})
 
+    @app.get("/api/visits")
+    @app.get("/api/recognitions")
     @app.get("/api/approaches")
     def approaches():
         filters = {key: request.args.get(key, "").strip()
-                   for key in ("name", "category", "direction", "level", "motion", "event")}
+                   for key in ("name", "category", "direction", "level", "motion", "event", "method", "review")}
         try:
             page = int(request.args.get("page", 1))
             size = int(request.args.get("size", 20))
@@ -75,7 +84,36 @@ def create_app(store=None, faces=None, audio=None, camera=None):
                 raise ValueError
         except ValueError:
             return jsonify({"error": "请检查时间、接近度范围和页码"}), 400
+        if request.path == "/api/recognitions":
+            return jsonify(store.recognitions(filters, page, size))
+        if request.path == "/api/visits":
+            return jsonify(store.visits(filters, page, size))
         return jsonify(store.approaches(filters, page, size))
+
+    @app.get("/api/visits/<int:visit_id>")
+    def visit_details(visit_id):
+        return jsonify(store.visit_details(visit_id))
+
+    @app.get("/api/recognitions/<int:key>/image")
+    def recognition_image(key):
+        image = store.recognition_image(key)
+        if not image:
+            abort(404)
+        return Response(image, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    @app.patch("/api/recognitions/<int:key>")
+    def review_recognition(key):
+        review = (request.get_json(silent=True) or {}).get("review")
+        if review not in ("correct", "wrong", "unreviewed"):
+            return jsonify({"error": "请选择复核结果"}), 400
+        if not store.review_recognition(key, review):
+            abort(404)
+        return jsonify({"ok": True})
+
+    @app.delete("/api/recognitions/<int:key>")
+    def delete_recognition(key):
+        store.delete_recognition(key)
+        return jsonify({"ok": True})
 
     @app.post("/api/camera/stop")
     def stop():
@@ -313,7 +351,10 @@ def main():
     app = create_app()
     if not args.no_camera:
         app.extensions["radar"]["camera"].start()
-    app.run(host="127.0.0.1", port=args.port, threaded=True, debug=False)
+    try:
+        app.run(host="127.0.0.1", port=args.port, threaded=True, debug=False)
+    finally:
+        app.extensions["radar"]["camera"].stop()
 
 
 if __name__ == "__main__":

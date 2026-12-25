@@ -68,6 +68,13 @@ class RadarTests(unittest.TestCase):
             camera._process(frame)
             track = camera.status()["tracks"][0]
             self.assertEqual(track["candidate"], "甲")
+            self.assertEqual(self.store.pending(), [])
+            match = client.get("/api/recognitions?method=body").json["items"][0]
+            self.assertEqual(match["name"], "甲")
+            path = "/api/recognitions/"+str(match["id"])
+            self.assertEqual(client.get(path+"/image").mimetype, "image/jpeg")
+            self.assertEqual(client.patch(path, json={"review":"wrong"}).status_code, 200)
+            self.assertEqual(client.get("/api/recognitions?review=wrong").json["total"], 1)
             self.assertEqual(track["category"], "unknown")
             other = self.store.add_person("乙", "colleague")
             self.store.delete_person(owner)
@@ -78,6 +85,7 @@ class RadarTests(unittest.TestCase):
             track = camera.status()["tracks"][0]
             self.assertEqual(track["name"], "乙")
             self.assertIsNone(track["candidate"])
+            self.assertEqual(client.get("/api/recognitions?method=face").json["total"], 1)
             self.assertEqual(client.get("/api/pending").json, [])
 
     def test_review_unknown_face_then_assign_to_person(self):
@@ -152,8 +160,8 @@ class RadarTests(unittest.TestCase):
             self.assertFalse(camera.status()["tracks"][0]["muted"])
             camera.stop()
         rows = self.store.approaches({}, 1, 20)["items"]
-        self.assertEqual([r["event"] for r in rows], ["disappeared", "appeared"])
-        self.assertEqual(rows[1]["level"], "none")
+        self.assertEqual([r["event"] for r in rows], ["disappeared", "update", "update", "appeared"])
+        self.assertEqual(rows[-1]["level"], "none")
 
     def test_leader_alert_escalates_once_per_zone(self):
         self.store.set_settings({"audio_mode": "headphones"})
@@ -193,7 +201,7 @@ class RadarTests(unittest.TestCase):
         camera._alert(track)
         self.assertEqual(audio.levels, ["urgent"])
 
-    def test_one_entry_and_exit_despite_movement_and_alerts(self):
+    def test_one_visit_with_movement_details_and_alerts(self):
         camera = Camera(self.store, None, Audio(self.store))
         track = {"id": 1, "person_id": None, "box": [320, 20, 448, 200],
                  "alert_zone": -1, "alert_identity": None, "last": 10}
@@ -203,15 +211,42 @@ class RadarTests(unittest.TestCase):
             camera._alert(track)
         self.assertEqual(len(camera.events), 2)
         camera._finish_tracks(11.9)
-        self.assertEqual(self.store.approaches({}, 1, 20)["total"], 1)
+        self.assertEqual(self.store.visits({}, 1, 20)["total"], 1)
         camera._finish_tracks(12)
         camera.stop()
         client = create_app(store=self.store, camera=camera).test_client()
         rows = client.get("/api/approaches").json["items"]
-        self.assertEqual([r["event"] for r in rows], ["disappeared", "appeared"])
+        self.assertEqual([r["event"] for r in rows], ["disappeared", "update", "update", "appeared"])
         self.assertEqual(rows[0]["motion"], "approaching")
         self.assertEqual(rows[0]["offset_pct"], 10.0)
-        self.assertIsNone(rows[1]["motion"])
+        self.assertIsNone(rows[-1]["motion"])
+        visits = client.get("/api/visits").json
+        self.assertEqual(visits["total"], 1)
+        details = client.get("/api/visits/"+str(visits["items"][0]["id"])).json
+        self.assertEqual([r["proximity"] for r in details], [55, 91, 81, 81])
+
+    def test_simultaneous_visits_keep_separate_details_and_periodic_observations(self):
+        camera = Camera(self.store, None, Audio(self.store))
+        for key, left in [(1, 10), (2, 520)]:
+            camera.tracks[key] = {"id": key, "person_id": None, "box": [left, 10, left+60, 200],
+                                  "proximity": .55, "alert_zone": -1, "alert_identity": None}
+        with patch("boss_radar.runtime.time.time", return_value=100) as clock:
+            for t in camera.tracks.values():
+                camera._alert(t)
+            clock.return_value = 111
+            camera._alert(camera.tracks[1])
+            clock.return_value = 115
+            camera.stop()
+        client = create_app(store=self.store).test_client()
+        visits = client.get("/api/visits").json["items"]
+        self.assertEqual(len(visits), 2)
+        for visit in visits:
+            self.assertEqual(visit["duration"], 15)
+            details = client.get("/api/visits/"+str(visit["id"])).json
+            self.assertTrue(all(row["direction"] == visit["entry_direction"] for row in details))
+            self.assertEqual(len(details), 3 if visit["entry_direction"] == "左" else 2)
+        self.assertEqual(client.delete("/api/approaches").json["deleted"], 2)
+        self.assertEqual(client.get("/api/approaches").json["total"], 0)
 
     def test_history_survives_restart_and_filters_unalerted_movements(self):
         person_id = self.store.add_person("小王", "self")
@@ -221,7 +256,7 @@ class RadarTests(unittest.TestCase):
         camera.tracks[1] = track
         camera._alert(track)
         track["observations"] = 2
-        with patch("boss_radar.runtime.time.time", side_effect=[100, 103]):
+        with patch("boss_radar.runtime.time.time", side_effect=[100, 101, 102, 103]):
             camera._alert(track)
             track["proximity"] = 0.69
             camera._alert(track)
@@ -231,8 +266,8 @@ class RadarTests(unittest.TestCase):
             camera.stop()
         self.assertFalse(camera.events)
         client = create_app(store=Store(self.tmp.name)).test_client()
-        result = client.get("/api/approaches?size=1&page=2").json
-        self.assertEqual(result["total"], 2)
+        result = client.get("/api/approaches?size=1&page=4").json
+        self.assertEqual(result["total"], 4)
         self.assertEqual(result["items"][0]["proximity"], 55)
         query = {"name": "王", "category": "self", "direction": "右", "level": "none",
                  "event": "disappeared", "motion": "receding",
@@ -240,6 +275,8 @@ class RadarTests(unittest.TestCase):
         result = client.get("/api/approaches", query_string=query).json
         self.assertEqual(result["total"], 1)
         self.assertEqual(result["items"][0]["time"], 103)
+        visit = client.get("/api/visits", query_string=query).json["items"][0]
+        self.assertEqual((visit["entry_direction"],visit["exit_direction"],visit["duration"]), ("左","右",3))
         self.assertEqual(client.get("/api/approaches?min=90&max=10").status_code, 400)
 
     def test_self_can_be_managed_without_alerts(self):

@@ -478,6 +478,8 @@ class Camera:
                 t["votes"].append(person_id)
                 t["score"] = confidence
                 if person_id and t["votes"].count(person_id) >= 3:
+                    if t["person_id"] != person_id:
+                        self.store.record_recognition(person_id, "face", confidence, crop)
                     t["person_id"] = person_id
                     t["next_match"] = now + 2
                     t["candidate"] = None
@@ -506,13 +508,24 @@ class Camera:
                 person = self.bodies.match(vector, body_samples)
                 votes = track["body_votes"]
                 votes.append(person)
-                track["candidate"] = person if person and votes.count(person) >= 2 else None
+                if person and votes.count(person) >= 2:
+                    if track.get("candidate") != person:
+                        score = max(float(known @ vector) for known, sample in body_samples
+                                    if sample["id"] == person)
+                        self.store.record_recognition(person, "body", score, crop)
+                    track["candidate"] = person
+                    if track.get("pending_id"):
+                        self.store.delete_pending(track.pop("pending_id"))
+                    track.pop("best_body", None)
+                    track.pop("best_face", None)
                 sharpness = cv2.Laplacian(crop, cv2.CV_64F).var()
                 quality = crop.shape[0] * min(1, sharpness / 80)
                 if quality > track.get("body_quality", -1) * 1.1:
                     track["body_quality"] = quality
                     body_sample = (crop, vector)
 
+        if track.get("candidate"):
+            return
         if face_sample:
             track["best_face"] = face_sample
         if body_sample:
@@ -545,18 +558,32 @@ class Camera:
             if "entry_points" in track and not track.get("history_cleared"):
                 record = self._snapshot(track, self.store.settings(), "disappeared", "none")
                 record["motion"] = visit_motion(track["entry_points"], record["proximity"])
-                self.history_id = self.store.record_approach(record)
+                self.store.record_approach(record, track["visit_id"])
+                self.history_id += 1
             del self.tracks[key]
 
     def _snapshot(self, track, settings, event, level):
-        person = self.store.person(track["person_id"]) if track["person_id"] else None
+        identity = track["person_id"] or track.get("candidate")
+        if identity and track.get("snapshot_id") != identity:
+            track["snapshot_person"] = self.store.person(identity)
+            track["snapshot_id"] = identity
+        person = track.get("snapshot_person") if identity else None
+        source = ("face" if track["person_id"] else "body") if person else None
         x = horizontal_position(track)
         zone = proximity_zone(track["proximity"], settings)
-        return {"time": time.time(), "name": person["name"] if person else "未知",
+        return {"time": time.time(), "name": person["name"] if person else "未知", "source": source,
                 "category": person["category"] if person else "unknown",
                 "zone": ["远", "中", "近"][zone], "direction": direction_for(x, settings),
                 "proximity": round(track["proximity"] * 100), "level": level,
                 "motion": None, "offset_pct": round((x - 0.5) * 100, 1), "event": event}
+
+    @staticmethod
+    def _detail_changed(previous, current):
+        if any(previous[k] != current[k] for k in ("name", "source", "direction", "zone")):
+            return True
+        if abs(previous["proximity"] - current["proximity"]) >= 10:
+            return True
+        return current["time"] - previous["time"] >= 10
 
     def _alert(self, track, settings=None):
         if track.get("observations", 2) < 2:
@@ -571,14 +598,15 @@ class Camera:
             track["alert_identity"] = None
         new_alert = not muted and zone >= track["alert_zone"] and (
             zone != track["alert_zone"] or identity != track.get("alert_identity"))
-        if not first and not new_alert:
+        if not first and track.get("history_cleared") and not new_alert:
             return
         if new_alert:
             track["alert_zone"] = zone
             track["alert_identity"] = identity
 
-        record = self._snapshot(track, s, "appeared", "none")
-        rule = s[f"{record['category']}_alert"]
+        record = self._snapshot(track, s, "appeared" if first else "update", "none")
+        category = record["category"] if record["source"] == "face" else "unknown"
+        rule = s[f"{category}_alert"]
         level = "none"
         if new_alert and rule != "off":
             level = "visual"
@@ -587,8 +615,15 @@ class Camera:
 
         record["level"] = level
         if first:
-            self.history_id = self.store.record_approach(record)
             track["entry_points"] = record["proximity"]
+        if not track.get("history_cleared"):
+            previous = track.get("last_detail")
+            if not previous or level != "none" or self._detail_changed(previous, record):
+                if previous:
+                    record["motion"] = visit_motion(previous["proximity"], record["proximity"])
+                track["visit_id"] = self.store.record_approach(record, track.get("visit_id"))
+                track["last_detail"] = record
+                self.history_id += 1
         if level != "none":
             self.events.appendleft({**record, "track_id": track.get("id"), "sound": level != "visual"})
             if level in ("soft", "urgent"):

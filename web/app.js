@@ -1,14 +1,3 @@
-const $ = (id) => document.getElementById(id);
-const categoryNames = {self: '自己', leader: '领导', colleague: '同事', other: '其他', unknown: '未知'};
-const motionNames = {approaching:'接近', receding:'远离', stable:'稳定'};
-const eventNames = {appeared:'出现', disappeared:'消失'};
-
-function formatOffset(value) {
-  if(value==null)return '—';
-  if(value===0)return '0%';
-  return (value<0?'左':'右')+Math.abs(value).toFixed(1)+'%';
-}
-let people = [];
 let lastEvent = 0;
 let eventCursorReady = false;
 let loadedSettings = false;
@@ -21,18 +10,6 @@ const pulseUntil = new Map();
 let pulseTimer;
 let audioDevicesKey = '';
 let audioSave = Promise.resolve();
-
-async function api(path, method='GET', body=null) {
-  const options = {method};
-  if (body instanceof FormData) options.body = body;
-  else if (body !== null) {options.headers = {'Content-Type': 'application/json'}; options.body = JSON.stringify(body);}
-  const res = await fetch(path, options);
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || `请求失败 ${res.status}`);
-  return data;
-}
-function toast(message) { const el=$('toast'); (document.querySelector('dialog[open]')||document.body).append(el); el.textContent=message; el.style.display='block'; clearTimeout(el.timer); el.timer=setTimeout(()=>el.style.display='none',4000); }
-function action(fn) { return async (e)=>{if(e) e.preventDefault(); try {await fn(e);} catch(err){toast(err.message);} }; }
 
 function trackName(track) {
   return track.candidate ? '疑似 '+track.candidate : track.name;
@@ -329,159 +306,6 @@ async function refreshCounts(){
   $('body-only-count').textContent='另有 '+counts.body_only+' 条仅人体';
 }
 
-for(const key of ['people','pending']){
-  const dialog=$(key+'-dialog');
-  dialog.querySelector('[data-close]').onclick=()=>dialog.close();
-  dialog.onclose=refreshCounts;
-  $('open-'+key).onclick=action(async()=>{
-    await loadPeople();
-    if(key==='pending')await loadPending();
-    dialog.showModal();
-  });
-}
-
-async function loadPeople() {
-  people=await api('/api/people');
-  $('people-count').textContent=people.length+' 人';
-  const list=$('people-list');
-  list.replaceChildren();
-  for(const p of people){
-    const row=document.createElement('div');row.className='person-row';
-    const info=document.createElement('div');const strong=document.createElement('strong');strong.textContent=p.name;
-    const small=document.createElement('small');small.textContent=`${categoryNames[p.category]} · 人脸 ${p.face_count} · 人体 ${p.body_count}`;
-    info.append(strong,small);
-    const actions=document.createElement('div');actions.className='row-actions';
-    for(const [endpoint,label] of [['photos','人脸'],['body-photos','全身']]){
-      const file=document.createElement('input');
-      file.type='file';
-      file.accept='image/*';
-      file.hidden=true;
-      const upload=document.createElement('button');
-      upload.textContent='上传'+label+'照';
-      upload.onclick=()=>file.click();
-      file.onchange=action(async()=>{
-        if(!file.files[0])return;
-        const data=new FormData();
-        data.append('photo',file.files[0]);
-        await api('/api/people/'+p.id+'/'+endpoint,'POST',data);
-        toast(label+'样本已保存');
-        await loadPeople();
-      });
-      actions.append(file,upload);
-    }
-    const edit=document.createElement('select');[['self','自己'],['leader','领导'],['colleague','同事'],['other','其他']].forEach(([v,n])=>edit.add(new Option(n,v)));edit.value=p.category;
-    edit.onchange=action(async()=>{await api(`/api/people/${p.id}`,'PATCH',{category:edit.value});await loadPeople();});
-    const del=document.createElement('button');del.textContent='删除';del.className='danger';del.onclick=action(async()=>{if(confirm(`删除 ${p.name} 及其人脸和人体样本？`)){await api(`/api/people/${p.id}`,'DELETE');await loadPeople();}});
-    actions.append(edit,del);row.append(info,actions);list.append(row);
-  }
-  if(!people.length)list.textContent='先增加人员，再上传正脸照或单人全身照。';
-}
-async function loadPending() {
-  const items=await api('/api/pending');
-  const list=$('pending-list');
-  const selected=new Map([...list.querySelectorAll('select')].map(el=>[el.dataset.id,el.value]));
-  list.replaceChildren();
-  for(const item of items){
-    const box=document.createElement('div');box.className='pending-item';
-    const samples=document.createElement('div');
-    samples.className='pending-samples';
-    for(const [kind,label] of [['body','人体'],['face','人脸']]){
-      if(!item['has_'+kind])continue;
-      const img=document.createElement('img');
-      img.src='/api/pending/'+item.id+'/image?kind='+kind+'&v='+item.last_seen;
-      img.alt=label;
-      samples.append(img);
-    }
-    const small=document.createElement('small');
-    small.textContent=new Date(item.first_seen*1000).toLocaleString();
-    const select=document.createElement('select');
-    select.dataset.id=item.id;
-    select.add(new Option('关联已有人员',''));
-    people.forEach(p=>select.add(new Option(p.name,p.id)));
-    select.value=selected.get(item.id)||'';
-    const actions=document.createElement('div');actions.className='row-actions';
-    const assign=document.createElement('button');assign.textContent='关联';assign.onclick=action(async()=>{if(!select.value)throw new Error('请先选择人员');await api(`/api/pending/${item.id}/assign`,'POST',{person_id:select.value});await loadPending();await loadPeople();});
-    const del=document.createElement('button');del.textContent='忽略并删除';del.className='ghost';del.onclick=action(async()=>{await api(`/api/pending/${item.id}`,'DELETE');await loadPending();});
-    actions.append(assign,del);box.append(samples,small,select,actions);list.append(box);
-  }
-  if(!items.length)list.textContent='暂无待维护人员';
-}
-const levelNames={none:'无提醒',visual:'仅视觉',soft:'一级',urgent:'二级'};
-const historyForm=$('history-filter');
-let historyFilters=new URLSearchParams();
-let historyPage=1;
-let historyRevision=null;
-let historyRequest=0;
-
-async function loadHistory(page) {
-  const requestId=++historyRequest;
-  historyPage=page;
-  const params=new URLSearchParams(historyFilters);
-  params.set('page',page);
-  let result;
-  try{
-    result=await api('/api/approaches?'+params);
-  }catch(err){
-    if(requestId===historyRequest)historyPage=1;
-    throw err;
-  }
-  if(requestId!==historyRequest)return;
-  const pages=Math.max(1,Math.ceil(result.total/result.size));
-  $('history-count').textContent='共 '+result.total+' 条';
-  $('history-page').textContent=page+' / '+pages;
-  $('history-prev').disabled=page<=1;
-  $('history-next').disabled=page>=pages;
-  const rows=result.items.map(record=>{
-    const row=document.createElement('tr');
-    const time=new Date(record.time*1000).toLocaleString('zh-CN',{hour12:false});
-    const values=[time,eventNames[record.event]??'—',record.name,categoryNames[record.category],record.direction,
-                  formatOffset(record.offset_pct),record.proximity+' / 100 · '+record.zone,
-                  motionNames[record.motion]??'—',levelNames[record.level]];
-    for(const value of values)row.insertCell().textContent=value;
-    row.lastElementChild.dataset.level=record.level;
-    return row;
-  });
-  if(!rows.length){
-    const row=document.createElement('tr');
-    const cell=row.insertCell();
-    cell.colSpan=9;
-    cell.textContent=historyFilters.size?'没有符合条件的记录':'暂无接近记录';
-    rows.push(row);
-  }
-  $('history-rows').replaceChildren(...rows);
-}
-
-historyForm.onsubmit=action(async()=>{
-  const filters=new URLSearchParams();
-  for(const [key,value] of new FormData(historyForm)){
-    if(!value.trim())continue;
-    if(key==='start'||key==='end'){
-      const seconds=new Date(value).getTime()/1000;
-      filters.set(key,seconds+(key==='end'?60:0));
-    }else filters.set(key,value.trim());
-  }
-  if(filters.has('start') && Number(filters.get('start'))>=Number(filters.get('end')))
-    throw new Error('结束时间应晚于开始时间');
-  if(Number(filters.get('min'))>Number(filters.get('max')??100))
-    throw new Error('最低接近度不能超过最高接近度');
-  historyFilters=filters;
-  await loadHistory(1);
-});
-historyForm.onreset=action(async()=>{
-  historyFilters=new URLSearchParams();
-  await loadHistory(1);
-});
-$('history-prev').onclick=action(()=>loadHistory(historyPage-1));
-$('history-next').onclick=action(()=>loadHistory(historyPage+1));
-$('history-clear').onclick=action(async()=>{
-  const {total}=await api('/api/approaches?size=1');
-  if(!total){toast('暂无接近记录');return;}
-  if(!confirm(`清空全部 ${total} 条接近记录？包括当前筛选范围以外的记录，清空后无法恢复。`))return;
-  const {deleted}=await api('/api/approaches','DELETE');
-  historyForm.reset();
-  toast(`已清空 ${deleted} 条接近记录`);
-});
-
 async function poll() {
   try{
     const state=await api('/api/status');const cam=state.camera;
@@ -491,8 +315,6 @@ async function poll() {
     $('camera-error').textContent=cam.error || '';
     if(cam.has_frame)$('video').dataset.ready='1';
     else delete $('video').dataset.ready;
-    $('model-state').textContent=(state.models_ready?'人脸就绪':'人脸模型缺失')+' · '+
-      (state.body_model_ready?'人体就绪':'人体模型缺失');
     $('head-model-state').textContent=state.head_model_ready?'':'头部模型缺失（请运行下载脚本）';
     $('audio-state').textContent=state.audio.error || (state.audio.mode==='off'?'已静音':state.audio.ready?'音频设备就绪':'等待所选设备重新连接');
     renderAudioDevices(state.audio.devices,state.settings.audio_device_name);
@@ -513,13 +335,6 @@ async function poll() {
     eventCursorReady=true;
     radar(cam.tracks);
     drawVideoOverlay(cam.tracks,cam.has_frame);
-    if(historyRevision!==cam.history_id && historyPage===1){
-      historyRevision=cam.history_id;
-      loadHistory(1).catch(err=>{
-        historyRevision=null;
-        $('history-count').textContent=err.message;
-      });
-    }
   }catch(err){$('state-text').textContent='连接失败';}
   finally{setTimeout(poll,350);}
 }
@@ -528,7 +343,6 @@ $('camera-start').onclick=action(async()=>{await api('/api/camera/start','POST')
 $('camera-stop').onclick=action(async()=>{await api('/api/camera/stop','POST');});
 $('camera-refresh').onclick=action(async()=>{await loadCameras();toast('摄像头列表已刷新');});
 $('camera-save').onclick=action(async()=>{if(!$('camera-device').value)throw new Error('请先选择摄像头');await api('/api/settings','PATCH',{camera_id:$('camera-device').value,mirror:$('mirror').checked});toast('画面设置已应用；运行中的摄像头已重新打开');});
-$('person-form').onsubmit=action(async()=>{await api('/api/people','POST',{name:$('person-name').value,category:$('person-category').value});$('person-name').value='';await loadPeople();});
 $('save-rules').onclick=action(async()=>{await api('/api/settings','PATCH',{self_alert:$('self-alert').value,leader_alert:$('leader-alert').value,colleague_alert:$('colleague-alert').value,unknown_alert:$('unknown-alert').value,other_alert:$('other-alert').value,far_boundary:Number($('far-boundary').value),near_boundary:Number($('near-boundary').value)});toast('提醒规则已保存');});
 $('calibrate-seat').onclick=action(async()=>{
   const self=currentTracks.find(t=>t.category==='self' && t.head_box);
@@ -565,8 +379,4 @@ for(const key of ['far','near'])$(key+'-boundary').oninput=()=>{
 };
 refreshCounts().catch(err=>toast(err.message));
 poll();
-setInterval(()=>{
-  if($('pending-dialog').open){
-    if(!$('pending-list').contains(document.activeElement))loadPending().catch(()=>{});
-  }else refreshCounts().catch(()=>{});
-},5000);
+setInterval(()=>refreshCounts().catch(()=>{}),5000);

@@ -37,13 +37,15 @@
       </article>
     </section>
     <section class="bottom-grid">
-      <button class="panel menu-card" id="open-people" aria-haspopup="dialog">
+      <a class="panel menu-card" href="/people">
         <span>已建人员</span><strong id="people-count">—</strong><span aria-hidden="true">›</span>
-      </button>
-      <button class="panel menu-card" id="open-pending" aria-haspopup="dialog">
+      </a>
+      <a class="panel menu-card" href="/pending">
         <span>待维护人脸</span><strong id="face-count">—</strong>
         <small id="body-only-count" hidden></small><span aria-hidden="true">›</span>
-      </button>
+      </a>
+      <a class="panel menu-card" href="/recognitions"><span>识别记录</span><span aria-hidden="true">›</span></a>
+      <a class="panel menu-card" href="/history"><span>接近记录</span><span aria-hidden="true">›</span></a>
     </section>
     <section class="bottom-grid">
       <article class="panel">
@@ -83,74 +85,9 @@
         <button id="save-audio">保存声音设置</button><p id="audio-state" class="hint"></p>
       </article>
     </section>
-    <section class="panel history">
-      <div class="panel-title">
-        <h2>接近记录</h2>
-        <div class="history-actions">
-          <span class="subtle" id="history-count"></span>
-          <button id="history-clear" class="danger">清空记录</button>
-        </div>
-      </div>
-      <form id="history-filter">
-        <label>开始时间<input type="datetime-local" name="start"></label>
-        <label>结束时间<input type="datetime-local" name="end"></label>
-        <label>人员<input name="name" placeholder="输入姓名或未知" maxlength="80"></label>
-        <label>人员类型<select name="category">
-          <option value="">全部</option><option value="self">自己</option><option value="leader">领导</option>
-          <option value="colleague">同事</option><option value="other">其他</option><option value="unknown">未知</option>
-        </select></label>
-        <label>方向<select name="direction">
-          <option value="">全部</option><option>左</option><option>中</option><option>右</option>
-        </select></label>
-        <label>事件<select name="event">
-          <option value="">全部</option><option value="appeared">出现</option><option value="disappeared">消失</option>
-        </select></label>
-        <label>移动趋势<select name="motion">
-          <option value="">全部</option><option value="approaching">接近</option><option value="receding">远离</option>
-          <option value="stable">稳定</option>
-        </select></label>
-        <label>接近度<span class="score-range">
-          <input type="number" name="min" min="0" max="100" placeholder="0" aria-label="最低接近度">至
-          <input type="number" name="max" min="0" max="100" placeholder="100" aria-label="最高接近度">
-        </span></label>
-        <label>提醒等级<select name="level">
-          <option value="">全部</option><option value="none">无提醒</option><option value="visual">仅视觉</option>
-          <option value="soft">一级</option><option value="urgent">二级</option>
-        </select></label>
-        <div class="history-actions"><button type="submit">查询</button><button type="reset" class="ghost">重置</button></div>
-      </form>
-      <div class="history-scroll">
-        <table>
-          <thead><tr><th>时间</th><th>事件</th><th>人员</th><th>人员类型</th><th>方向</th><th>水平偏移</th><th>接近度</th><th>移动趋势</th><th>提醒等级</th></tr></thead>
-          <tbody id="history-rows"><tr><td colspan="9">正在加载记录</td></tr></tbody>
-        </table>
-      </div>
-      <div class="history-actions history-pages">
-        <button id="history-prev" class="ghost" disabled>上一页</button>
-        <span id="history-page" class="subtle"></span>
-        <button id="history-next" class="ghost" disabled>下一页</button>
-      </div>
-    </section>
   </main>
-  <dialog id="people-dialog" aria-labelledby="people-title">
-    <div class="panel-title"><h2 id="people-title">人员管理</h2><span id="model-state" class="subtle"></span>
-      <button class="ghost" data-close>返回</button>
-    </div>
-    <form id="person-form" class="inline-form">
-      <input id="person-name" required maxlength="80" placeholder="姓名或备注">
-      <select id="person-category"><option value="self">自己</option><option value="leader">领导</option><option value="colleague">同事</option><option value="other">其他</option></select>
-      <button type="submit">增加人员</button>
-    </form>
-    <div id="people-list" class="rows"></div>
-  </dialog>
-  <dialog id="pending-dialog" aria-labelledby="pending-title">
-    <div class="panel-title"><h2 id="pending-title">待维护人员</h2>
-      <button class="ghost" data-close>返回</button>
-    </div>
-    <p class="hint">同一次经过的人体和人脸可一起关联。请先在人员管理中添加姓名。</p>
-    <div id="pending-list" class="pending-grid"></div>
-  </dialog>
   <div id="toast" role="status"></div>
+  <script src="/web/common.js"></script>
   <script src="/web/app.js"></script>
 </body>
 </html>

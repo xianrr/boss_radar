@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>工位后视雷达</title>
+  <link rel="stylesheet" href="/web/style.css">
+</head>
+<body>
+  <header><h1>工位后视雷达</h1></header>
+  <main>
+    <nav class="records-nav" aria-label="管理菜单">
+      <a href="/">返回雷达</a><a href="/people">人员管理</a><a href="/pending">待维护人员</a>
+      <a href="/recognitions">识别记录</a><a href="/history">接近记录</a>
+    </nav>
+  <section class="panel" id="people" hidden>
+    <div class="panel-title"><h2 id="people-title">人员管理</h2><span id="model-state" class="subtle"></span>
+
+    </div>
+    <form id="person-form" class="inline-form">
+      <input id="person-name" required maxlength="80" placeholder="姓名或备注">
+      <select id="person-category"><option value="self">自己</option><option value="leader">领导</option><option value="colleague">同事</option><option value="other">其他</option></select>
+      <button type="submit">增加人员</button>
+    </form>
+    <div id="people-list" class="rows"></div>
+  </section>
+  <section class="panel" id="pending" hidden>
+    <div class="panel-title"><h2 id="pending-title">待维护人员</h2></div>
+    <p class="hint">同一次经过的人体和人脸可一起关联。请先在人员管理中添加姓名。</p>
+    <div id="pending-list" class="pending-grid"></div>
+  </section>
+    <section class="panel history" id="recognitions" hidden>
+      <div class="panel-title"><h2>识别记录</h2><span id="recognition-count" class="subtle"></span></div>
+      <form id="recognition-filter" class="record-filter">
+        <label>开始时间<input type="datetime-local" name="start"></label>
+        <label>结束时间<input type="datetime-local" name="end"></label>
+        <label>人员<input name="name" placeholder="输入姓名"></label>
+        <label>识别方式<select name="method"><option value="">全部</option><option value="body">人体候选</option><option value="face">人脸确认</option></select></label>
+        <label>复核<select name="review"><option value="">全部</option><option value="unreviewed">待复核</option><option value="correct">正确</option><option value="wrong">误识别</option></select></label>
+        <div class="history-actions"><button>查询</button><button type="reset" class="ghost">重置</button></div>
+      </form>
+      <div id="recognition-rows" class="review-grid"></div>
+      <div class="history-actions history-pages">
+        <button id="recognition-prev" class="ghost" disabled>上一页</button>
+        <span id="recognition-page" class="subtle"></span>
+        <button id="recognition-next" class="ghost" disabled>下一页</button>
+      </div>
+    </section>
+    <section class="panel history" id="history" hidden>
+      <div class="panel-title">
+        <h2>接近记录</h2>
+        <div class="history-actions">
+          <span class="subtle" id="history-count"></span>
+          <button id="history-clear" class="danger">清空记录</button>
+        </div>
+      </div>
+      <p class="hint">每行代表一次经过。旧记录按原始事件单独展示，点击条数查看明细。</p>
+      <form id="history-filter">
+        <label>开始时间<input type="datetime-local" name="start"></label>
+        <label>结束时间<input type="datetime-local" name="end"></label>
+        <label>人员<input name="name" placeholder="输入姓名或未知" maxlength="80"></label>
+        <label>人员类型<select name="category">
+          <option value="">全部</option><option value="self">自己</option><option value="leader">领导</option>
+          <option value="colleague">同事</option><option value="other">其他</option><option value="unknown">未知</option>
+        </select></label>
+        <label>方向<select name="direction">
+          <option value="">全部</option><option>左</option><option>中</option><option>右</option>
+        </select></label>
+        <label>事件<select name="event">
+          <option value="">全部</option><option value="appeared">出现</option><option value="update">过程</option><option value="disappeared">消失</option>
+        </select></label>
+        <label>移动趋势<select name="motion">
+          <option value="">全部</option><option value="approaching">接近</option><option value="receding">远离</option>
+          <option value="stable">稳定</option>
+        </select></label>
+        <label>接近度<span class="score-range">
+          <input type="number" name="min" min="0" max="100" placeholder="0" aria-label="最低接近度">至
+          <input type="number" name="max" min="0" max="100" placeholder="100" aria-label="最高接近度">
+        </span></label>
+        <label>提醒等级<select name="level">
+          <option value="">全部</option><option value="none">无提醒</option><option value="visual">仅视觉</option>
+          <option value="soft">一级</option><option value="urgent">二级</option>
+        </select></label>
+        <div class="history-actions"><button type="submit">查询</button><button type="reset" class="ghost">重置</button></div>
+      </form>
+      <div class="history-scroll">
+        <table>
+          <thead><tr><th>人员</th><th>出现时间</th><th>出现方向</th><th>离开时间</th><th>离开方向</th><th>停留时长</th><th>明细</th></tr></thead>
+          <tbody id="history-rows"></tbody>
+        </table>
+      </div>
+      <div class="history-actions history-pages">
+        <button id="history-prev" class="ghost" disabled>上一页</button>
+        <span id="history-page" class="subtle"></span>
+        <button id="history-next" class="ghost" disabled>下一页</button>
+      </div>
+    </section>
+  </main>
+  <div id="toast" role="status"></div>
+  <script src="/web/common.js"></script>
+  <script src="/web/records.js"></script>
+</body>
+</html>

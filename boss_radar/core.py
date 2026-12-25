@@ -92,6 +92,14 @@ class Store:
                     id INTEGER PRIMARY KEY, time REAL NOT NULL, name TEXT NOT NULL,
                     category TEXT NOT NULL, direction TEXT NOT NULL, proximity INTEGER NOT NULL,
                     zone TEXT NOT NULL, level TEXT NOT NULL, motion TEXT, offset_pct REAL, event TEXT);
+                CREATE TABLE IF NOT EXISTS visits (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, category TEXT NOT NULL,
+                    started REAL, ended REAL, entry_direction TEXT, exit_direction TEXT,
+                    entry_offset REAL, exit_offset REAL, source TEXT, legacy INTEGER DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS recognitions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, time REAL NOT NULL, name TEXT NOT NULL, category TEXT NOT NULL,
+                    method TEXT NOT NULL, score REAL NOT NULL, image BLOB NOT NULL,
+                    review TEXT NOT NULL DEFAULT 'unreviewed');
                 CREATE INDEX IF NOT EXISTS approaches_time ON approaches(time DESC, id DESC);
             """)
 
@@ -113,6 +121,23 @@ class Store:
             if "event" not in columns:
                 db.execute("ALTER TABLE approaches ADD COLUMN event TEXT")
 
+            if "visit_id" not in columns:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("ALTER TABLE approaches ADD COLUMN visit_id INTEGER REFERENCES visits(id) ON DELETE CASCADE")
+                # Older records have no track identifier. Preserve each endpoint independently.
+                db.execute("""INSERT INTO visits(id,name,category,started,ended,entry_direction,exit_direction,
+                              entry_offset,exit_offset,legacy)
+                    SELECT id,name,category,
+                        CASE WHEN event IS NOT 'disappeared' THEN time END,
+                        CASE WHEN event='disappeared' THEN time END,
+                        CASE WHEN event IS NOT 'disappeared' THEN direction END,
+                        CASE WHEN event='disappeared' THEN direction END,
+                        CASE WHEN event IS NOT 'disappeared' THEN offset_pct END,
+                        CASE WHEN event='disappeared' THEN offset_pct END,1 FROM approaches""")
+                db.execute("UPDATE approaches SET visit_id=id")
+            if "source" not in columns:
+                db.execute("ALTER TABLE approaches ADD COLUMN source TEXT")
+            db.execute("CREATE INDEX IF NOT EXISTS approach_details ON approaches(visit_id,time,id)")
             saved = dict(db.execute("SELECT key, value FROM settings"))
             if "distance_version" not in saved:
                 boundaries = {"distance_version": 2}
@@ -164,17 +189,94 @@ class Store:
                     raise ValueError(f"Unknown setting: {key}")
                 db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (key, json.dumps(value)))
 
-    def record_approach(self, record):
+    def record_approach(self, record, visit_id=None):
         with self.lock, self._connect() as db:
-            cursor = db.execute("""
-                INSERT INTO approaches(time,name,category,direction,proximity,zone,level,motion,offset_pct,event)
-                VALUES (:time,:name,:category,:direction,:proximity,:zone,:level,:motion,:offset_pct,:event)
-            """, record)
-            return cursor.lastrowid
+            if visit_id is None:
+                visit_id = db.execute("""INSERT INTO visits(name,category,started,entry_direction,entry_offset,source)
+                    VALUES (:name,:category,:time,:direction,:offset_pct,:source)""", record).lastrowid
+            elif record["event"] == "disappeared":
+                db.execute("""UPDATE visits SET ended=:time,exit_direction=:direction,exit_offset=:offset_pct
+                    WHERE id=:visit_id""", dict(record, visit_id=visit_id))
+            if record["event"] != "appeared":
+                db.execute("""UPDATE visits SET name=:name,category=:category,source=:source
+                    WHERE id=:visit_id""", dict(record, visit_id=visit_id))
+            db.execute("""
+                INSERT INTO approaches(time,name,category,direction,proximity,zone,level,motion,offset_pct,event,visit_id,source)
+                VALUES (:time,:name,:category,:direction,:proximity,:zone,:level,:motion,:offset_pct,:event,:visit_id,:source)
+            """, dict(record, visit_id=visit_id))
+            return visit_id
 
     def clear_approaches(self):
         with self.lock, self._connect() as db:
-            return db.execute("DELETE FROM approaches").rowcount
+            return db.execute("DELETE FROM visits").rowcount
+
+    def visits(self, filters, page, size):
+        conditions, params = [], []
+        if filters.get("name"):
+            conditions.append("instr(lower(v.name),lower(?))>0")
+            params.append(filters["name"])
+        if filters.get("category"):
+            conditions.append("v.category=?")
+            params.append(filters["category"])
+        details = []
+        for key, clause in (("start", "time>=?"), ("end", "time<?"), ("min", "proximity>=?"),
+                            ("max", "proximity<=?"), ("level", "level=?"), ("motion", "motion=?"),
+                            ("direction", "direction=?"), ("event", "event=?")):
+            if key in filters and filters[key] != "":
+                details.append(clause)
+                params.append(filters[key])
+        if details:
+            conditions.append("EXISTS (SELECT 1 FROM approaches WHERE visit_id=v.id AND " +
+                              " AND ".join(details) + ")")
+        where = " WHERE " + " AND ".join(conditions) if conditions else ""
+        with self.lock, self._connect() as db:
+            total = db.execute("SELECT count(*) FROM visits v" + where, params).fetchone()[0]
+            rows = db.execute("""SELECT v.*, ended-started AS duration,
+                (SELECT count(*) FROM approaches WHERE visit_id=v.id) AS detail_count
+                FROM visits v""" + where + " ORDER BY coalesce(started,ended) DESC,v.id DESC LIMIT ? OFFSET ?",
+                [*params, size, (page - 1)*size])
+            return {"total": total, "items": [dict(r) for r in rows], "size": size, "page": page}
+
+    def visit_details(self, visit_id):
+        with self.lock, self._connect() as db:
+            return [dict(r) for r in db.execute(
+                "SELECT * FROM approaches WHERE visit_id=? ORDER BY time,id", (visit_id,))]
+
+    def record_recognition(self, person_id, method, score, image):
+        ok, jpg = cv2.imencode(".jpg", image)
+        if not ok:
+            return
+        with self.lock, self._connect() as db:
+            db.execute("""INSERT INTO recognitions(time,name,category,method,score,image)
+                SELECT ?,name,category,?,?,? FROM people WHERE id=?""",
+                (time.time(), method, score, jpg.tobytes(), person_id))
+
+    def recognitions(self, filters, page, size):
+        conditions, params = [], []
+        for key, clause in (("name", "instr(lower(name),lower(?))>0"), ("method", "method=?"),
+                            ("review", "review=?"), ("start", "time>=?"), ("end", "time<?")):
+            if filters.get(key):
+                conditions.append(clause)
+                params.append(filters[key])
+        where = " WHERE " + " AND ".join(conditions) if conditions else ""
+        with self.lock, self._connect() as db:
+            total = db.execute("SELECT count(*) FROM recognitions" + where, params).fetchone()[0]
+            rows = db.execute("SELECT id,time,name,category,method,score,review FROM recognitions" +
+                              where + " ORDER BY time DESC,id DESC LIMIT ? OFFSET ?", [*params,size,(page-1)*size])
+            return {"total":total, "items":[dict(r) for r in rows], "size":size, "page":page}
+
+    def recognition_image(self, key):
+        with self.lock, self._connect() as db:
+            row = db.execute("SELECT image FROM recognitions WHERE id=?", (key,)).fetchone()
+            return row[0] if row else None
+
+    def review_recognition(self, key, status):
+        with self.lock, self._connect() as db:
+            return db.execute("UPDATE recognitions SET review=? WHERE id=?", (status, key)).rowcount
+
+    def delete_recognition(self, key):
+        with self.lock, self._connect() as db:
+            db.execute("DELETE FROM recognitions WHERE id=?", (key,))
 
     def approaches(self, filters, page, size):
         conditions, params = [], []
@@ -215,7 +317,11 @@ class Store:
             """)]
 
     def person(self, person_id):
-        return next((p for p in self.people() if p["id"] == person_id), None)
+        with self.lock, self._connect() as db:
+            row = db.execute("""SELECT p.*, (SELECT count(*) FROM faces WHERE person_id=p.id) AS face_count,
+                (SELECT count(*) FROM bodies WHERE person_id=p.id) AS body_count
+                FROM people p WHERE p.id=?""", (person_id,)).fetchone()
+            return dict(row) if row else None
 
     def add_person(self, name, category, priority=1):
         name = name.strip()[:80]
