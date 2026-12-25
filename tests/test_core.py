@@ -9,7 +9,7 @@ import numpy as np
 from boss_radar.app import create_app
 from boss_radar.body import BodyEngine
 from boss_radar.core import ROOT, Store, distance_score
-from boss_radar.runtime import Audio, Camera, open_capture, proximity_from_detection, proximity_zone
+from boss_radar.runtime import Audio, Camera, open_capture, proximity_from_detection, proximity_zone, usable_body_sample
 
 
 class RadarTests(unittest.TestCase):
@@ -20,6 +20,37 @@ class RadarTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_partial_body_does_not_create_pending_until_head_is_visible(self):
+        class Bodies:
+            ready = True
+            match = staticmethod(BodyEngine.match)
+            def detect(self, frame): return [[0, 0, 163, 307]]
+            def embedding(self, crop): return np.array([1., 0.])
+        class Heads:
+            ready = True
+            boxes = []
+            def detect(self, frame): return self.boxes
+        class Faces:
+            def detect(self, frame): return []
+        heads = Heads()
+        camera = Camera(self.store, Faces(), Audio(self.store), heads, Bodies())
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        with patch("boss_radar.runtime.time.monotonic", return_value=10) as clock:
+            camera._process(frame)
+            clock.return_value = 10.5
+            camera._process(frame)
+            self.assertEqual(len(camera.events), 1)
+            self.assertFalse(self.store.pending())
+            heads.boxes = [[74, 39, 141, 181]]
+            clock.return_value = 11
+            camera._process(frame)
+            self.assertFalse(self.store.pending())
+            heads.boxes = [[50, 15, 110, 90]]
+            clock.return_value = 11.5
+            camera._process(frame)
+            self.assertEqual(len(self.store.pending()), 1)
+        self.assertFalse(usable_body_sample([0, 0, 120, 250], [90, 10, 150, 80]))
+
     def test_body_then_face_in_one_visit_and_identity_confirmation(self):
         class Bodies:
             ready = True
@@ -28,7 +59,7 @@ class RadarTests(unittest.TestCase):
             def embedding(self, crop): return np.array([1., 0.])
         class Heads:
             ready = True
-            def detect(self, frame): return []
+            def detect(self, frame): return [[113, 84, 167, 150]]
         class Faces:
             ready = True
             visible = False

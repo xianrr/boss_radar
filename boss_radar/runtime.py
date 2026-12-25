@@ -182,6 +182,21 @@ def head_in_body(head, body):
     return body[0] <= x <= body[2] and body[1] - 20 <= y <= body[1] + (body[3] - body[1]) * 0.48
 
 
+def usable_body_sample(body, head):
+    """Check the current crop, not an estimated head carried over from another frame."""
+    if not body or not head or not head_in_body(head, body):
+        return False
+    x1, y1, x2, y2 = body
+    hx1, hy1, hx2, hy2 = head
+    width, height = hx2 - hx1, hy2 - hy1
+    if width <= 0 or height <= 0 or not 0.5 <= width / height <= 1.5:
+        return False
+    if height > (y2 - y1) * 0.6 or width > (x2 - x1) * 0.8:
+        return False
+    visible = max(0, min(hx2, x2) - max(hx1, x1)) * max(0, min(hy2, y2) - max(hy1, y1))
+    return visible >= width * height * 0.8
+
+
 def detection_overlap(detection, track):
     score = overlap(detection["box"], track["box"])
     head, prior_head = detection.get("head_box"), track.get("head_box")
@@ -493,10 +508,10 @@ class Camera:
             if not t["person_id"]:
                 if body_samples is None and t["body_box"] and self.bodies.ready and now >= t.get("next_body_match", 0):
                     body_samples = self.store.body_samples()
-                self._review_samples(t, frame, face_sample, now, body_samples)
+                self._review_samples(t, frame, face_sample, now, body_samples, detect_heads)
             self._alert(t, settings)
 
-    def _review_samples(self, track, frame, face_sample, now, body_samples):
+    def _review_samples(self, track, frame, face_sample, now, body_samples, detect_heads):
         body_sample = None
         box = track["body_box"]
         if box and self.bodies.ready and now >= track.get("next_body_match", 0):
@@ -518,11 +533,12 @@ class Camera:
                         self.store.delete_pending(track.pop("pending_id"))
                     track.pop("best_body", None)
                     track.pop("best_face", None)
-                sharpness = cv2.Laplacian(crop, cv2.CV_64F).var()
-                quality = crop.shape[0] * min(1, sharpness / 80)
-                if quality > track.get("body_quality", -1) * 1.1:
-                    track["body_quality"] = quality
-                    body_sample = (crop, vector)
+                if detect_heads and usable_body_sample(box, track["head_box"]):
+                    sharpness = cv2.Laplacian(crop, cv2.CV_64F).var()
+                    quality = crop.shape[0] * min(1, sharpness / 80)
+                    if quality > track.get("body_quality", -1) * 1.1:
+                        track["body_quality"] = quality
+                        body_sample = (crop, vector)
 
         if track.get("candidate"):
             return
