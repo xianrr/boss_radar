@@ -65,6 +65,7 @@ class Store:
         self.root.mkdir(parents=True, exist_ok=True)
         (self.root / "faces").mkdir(exist_ok=True)
         (self.root / "pending").mkdir(exist_ok=True)
+        (self.root / "bodies").mkdir(exist_ok=True)
         self.db = self.root / "radar.sqlite3"
         self.lock = threading.RLock()
         with self._connect() as db:
@@ -77,9 +78,14 @@ class Store:
                     id TEXT PRIMARY KEY, person_id TEXT NOT NULL, file TEXT NOT NULL,
                     embedding TEXT NOT NULL, created_at REAL NOT NULL,
                     FOREIGN KEY(person_id) REFERENCES people(id) ON DELETE CASCADE);
+                CREATE TABLE IF NOT EXISTS bodies (
+                    id TEXT PRIMARY KEY, person_id TEXT NOT NULL, file TEXT NOT NULL,
+                    embedding TEXT NOT NULL, created_at REAL NOT NULL,
+                    FOREIGN KEY(person_id) REFERENCES people(id) ON DELETE CASCADE);
                 CREATE TABLE IF NOT EXISTS pending (
-                    id TEXT PRIMARY KEY, file TEXT NOT NULL, embedding TEXT NOT NULL,
-                    first_seen REAL NOT NULL, last_seen REAL NOT NULL, seen_count INTEGER NOT NULL DEFAULT 1);
+                    id TEXT PRIMARY KEY, file TEXT, embedding TEXT,
+                    first_seen REAL NOT NULL, last_seen REAL NOT NULL, seen_count INTEGER NOT NULL DEFAULT 1,
+                    body_file TEXT, body_embedding TEXT);
                 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS camera_masks (camera TEXT PRIMARY KEY, zones TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS approaches (
@@ -88,6 +94,16 @@ class Store:
                     zone TEXT NOT NULL, level TEXT NOT NULL, motion TEXT, offset_pct REAL, event TEXT);
                 CREATE INDEX IF NOT EXISTS approaches_time ON approaches(time DESC, id DESC);
             """)
+
+            if "body_file" not in {row["name"] for row in db.execute("PRAGMA table_info(pending)")}:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("ALTER TABLE pending RENAME TO pending_faces")
+                db.execute("""CREATE TABLE pending (
+                    id TEXT PRIMARY KEY, file TEXT, embedding TEXT,
+                    first_seen REAL NOT NULL, last_seen REAL NOT NULL, seen_count INTEGER NOT NULL DEFAULT 1,
+                    body_file TEXT, body_embedding TEXT)""")
+                db.execute("INSERT INTO pending SELECT *, NULL, NULL FROM pending_faces")
+                db.execute("DROP TABLE pending_faces")
 
             columns = {row["name"] for row in db.execute("PRAGMA table_info(approaches)")}
             if "motion" not in columns:
@@ -182,9 +198,21 @@ class Store:
                               [*params, size, (page - 1) * size])
             return {"total": total, "items": [dict(row) for row in rows], "page": page, "size": size}
 
+    def people_summary(self):
+        with self.lock, self._connect() as db:
+            return dict(db.execute("""
+                SELECT (SELECT count(*) FROM people) AS people,
+                       count(file) AS faces, count(*) - count(file) AS body_only
+                FROM pending
+            """).fetchone())
+
     def people(self):
         with self.lock, self._connect() as db:
-            return [dict(r) for r in db.execute("SELECT p.*, COUNT(f.id) AS face_count FROM people p LEFT JOIN faces f ON p.id=f.person_id GROUP BY p.id ORDER BY p.priority DESC,p.name")]
+            return [dict(r) for r in db.execute("""
+                SELECT p.*, (SELECT count(*) FROM faces WHERE person_id=p.id) AS face_count,
+                    (SELECT count(*) FROM bodies WHERE person_id=p.id) AS body_count
+                FROM people p ORDER BY p.priority DESC,p.name
+            """)]
 
     def person(self, person_id):
         return next((p for p in self.people() if p["id"] == person_id), None)
@@ -214,68 +242,101 @@ class Store:
 
     def delete_person(self, person_id):
         with self.lock, self._connect() as db:
-            paths = [r[0] for r in db.execute("SELECT file FROM faces WHERE person_id=?", (person_id,))]
+            paths = [r[0] for r in db.execute(
+                "SELECT file FROM faces WHERE person_id=? UNION ALL SELECT file FROM bodies WHERE person_id=?",
+                (person_id, person_id))]
             db.execute("DELETE FROM people WHERE id=?", (person_id,))
         for path in paths:
             (self.root / path).unlink(missing_ok=True)
 
     def add_face(self, person_id, image, embedding):
+        return self._add_sample("faces", person_id, image, embedding)
+
+    def add_body(self, person_id, image, embedding):
+        return self._add_sample("bodies", person_id, image, embedding)
+
+    def _add_sample(self, table, person_id, image, embedding):
         if not self.person(person_id):
             raise KeyError(person_id)
-        face_id = uuid.uuid4().hex
-        rel = f"faces/{face_id}.jpg"
-        if not cv2.imwrite(str(self.root / rel), image):
-            raise OSError("Could not save face")
+        sample_id = uuid.uuid4().hex
+        rel = f"{table}/{sample_id}.jpg"
         with self.lock, self._connect() as db:
-            db.execute("INSERT INTO faces VALUES (?,?,?,?,?)", (face_id, person_id, rel, json.dumps(embedding.tolist()), time.time()))
-        return face_id
+            if not cv2.imwrite(str(self.root / rel), image):
+                raise OSError("Could not save sample")
+            db.execute(f"INSERT INTO {table} VALUES (?,?,?,?,?)",
+                       (sample_id, person_id, rel, json.dumps(embedding.tolist()), time.time()))
+        return sample_id
 
     def face_samples(self):
+        return self._samples("faces")
+
+    def body_samples(self):
+        return self._samples("bodies")
+
+    def _samples(self, table):
         with self.lock, self._connect() as db:
-            rows = db.execute("SELECT f.embedding,p.id,p.name,p.category,p.priority FROM faces f JOIN people p ON f.person_id=p.id WHERE p.enabled=1").fetchall()
+            rows = db.execute(f"""SELECT f.embedding,p.id,p.name,p.category,p.priority
+                FROM {table} f JOIN people p ON f.person_id=p.id WHERE p.enabled=1""").fetchall()
             return [(np.asarray(json.loads(r["embedding"]), dtype=np.float32), dict(r)) for r in rows]
 
     def pending(self):
         with self.lock, self._connect() as db:
-            return [dict(r) for r in db.execute("SELECT id,first_seen,last_seen,seen_count FROM pending ORDER BY last_seen DESC")]
+            return [dict(r) for r in db.execute("""
+                SELECT id,first_seen,last_seen,seen_count,file IS NOT NULL AS has_face,
+                       body_file IS NOT NULL AS has_body
+                FROM pending ORDER BY last_seen DESC
+            """)]
 
     def add_pending(self, image, embedding):
-        # One crop per visit; conservative de-duplication avoids a flood of near-identical entries.
+        return self.save_visit(face=(image, embedding))
+
+    def save_visit(self, item_id=None, *, face=None, body=None):
+        """Update just this track's best samples. A deleted visit stays deleted."""
         now = time.time()
         with self.lock, self._connect() as db:
-            for r in db.execute("SELECT id,embedding FROM pending WHERE last_seen>?", (now - 86400,)):
-                prior = np.asarray(json.loads(r["embedding"]), dtype=np.float32)
-                if float(np.dot(prior, embedding)) > 0.72:
-                    db.execute("UPDATE pending SET last_seen=?,seen_count=seen_count+1 WHERE id=?", (now, r["id"]))
-                    return r["id"]
-            item_id = uuid.uuid4().hex
-            rel = f"pending/{item_id}.jpg"
-            if not cv2.imwrite(str(self.root / rel), image):
-                raise OSError("Could not save pending face")
-            db.execute("INSERT INTO pending VALUES (?,?,?,?,?,1)", (item_id, rel, json.dumps(embedding.tolist()), now, now))
+            if item_id is None:
+                item_id = uuid.uuid4().hex
+                db.execute("INSERT INTO pending(id,first_seen,last_seen) VALUES (?,?,?)", (item_id, now, now))
+            elif not db.execute("SELECT 1 FROM pending WHERE id=?", (item_id,)).fetchone():
+                return item_id
+            for prefix, sample in (("", face), ("body_", body)):
+                if sample is None:
+                    continue
+                image, vector = sample
+                rel = f"pending/{item_id}_{prefix}sample.jpg"
+                if not cv2.imwrite(str(self.root / rel), image):
+                    raise OSError("Could not save pending sample")
+                db.execute(f"UPDATE pending SET {prefix}file=?, {prefix}embedding=?, last_seen=? WHERE id=?",
+                           (rel, json.dumps(vector.tolist()), now, item_id))
             return item_id
 
-    def pending_image(self, item_id):
+    def pending_image(self, item_id, kind="face"):
         with self.lock, self._connect() as db:
-            row = db.execute("SELECT file FROM pending WHERE id=?", (item_id,)).fetchone()
-            return self.root / row[0] if row else None
+            row = db.execute("SELECT file,body_file FROM pending WHERE id=?", (item_id,)).fetchone()
+            if not row:
+                return None
+            rel = row["body_file"] if kind == "body" else row["file"]
+            return self.root / rel if rel else None
 
     def assign_pending(self, item_id, person_id):
-        path = self.pending_image(item_id)
-        if not path:
-            raise KeyError(item_id)
         with self.lock, self._connect() as db:
-            r = db.execute("SELECT embedding FROM pending WHERE id=?", (item_id,)).fetchone()
-        image = cv2.imread(str(path))
-        self.add_face(person_id, image, np.asarray(json.loads(r[0]), dtype=np.float32))
-        self.delete_pending(item_id)
+            row = db.execute("SELECT * FROM pending WHERE id=?", (item_id,)).fetchone()
+            if not row or not db.execute("SELECT 1 FROM people WHERE id=?", (person_id,)).fetchone():
+                raise KeyError(item_id)
+            for table, prefix in (("faces", ""), ("bodies", "body_")):
+                if row[prefix+"file"]:
+                    db.execute(f"INSERT INTO {table} VALUES (?,?,?,?,?)",
+                               (uuid.uuid4().hex, person_id, row[prefix+"file"], row[prefix+"embedding"], time.time()))
+            db.execute("DELETE FROM pending WHERE id=?", (item_id,))
 
     def delete_pending(self, item_id):
-        path = self.pending_image(item_id)
         with self.lock, self._connect() as db:
+            row = db.execute("SELECT file,body_file FROM pending WHERE id=?", (item_id,)).fetchone()
             db.execute("DELETE FROM pending WHERE id=?", (item_id,))
-        if path:
-            path.unlink(missing_ok=True)
+            if row:
+                for rel in row:
+                    if rel:
+                        (self.root / rel).unlink(missing_ok=True)
 
     def expire_pending(self, days=7):
         with self.lock, self._connect() as db:

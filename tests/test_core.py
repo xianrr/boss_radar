@@ -7,6 +7,7 @@ from unittest.mock import patch
 import numpy as np
 
 from boss_radar.app import create_app
+from boss_radar.body import BodyEngine
 from boss_radar.core import ROOT, Store, distance_score
 from boss_radar.runtime import Audio, Camera, open_capture, proximity_from_detection, proximity_zone
 
@@ -18,6 +19,66 @@ class RadarTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_body_then_face_in_one_visit_and_identity_confirmation(self):
+        class Bodies:
+            ready = True
+            match = staticmethod(BodyEngine.match)
+            def detect(self, frame): return [[100, 80, 180, 300]]
+            def embedding(self, crop): return np.array([1., 0.])
+        class Heads:
+            ready = True
+            def detect(self, frame): return []
+        class Faces:
+            ready = True
+            visible = False
+            def detect(self, frame): return [np.array([110, 100, 60, 60])] if self.visible else []
+            def embedding(self, frame, face): return frame[100:160, 110:170], np.array([0., 1.])
+            def quality(self, frame, face): return True
+            def best_match(self, vector, samples, threshold):
+                return (samples[0][1]["id"], 0.9) if samples else (None, 0)
+        faces = Faces()
+        camera = Camera(self.store, faces, Audio(self.store), Heads(), Bodies())
+        client = create_app(store=self.store, camera=camera, faces=faces).test_client()
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        with patch("boss_radar.runtime.time.monotonic", return_value=10) as timer:
+            camera._process(frame)
+            camera._process(frame)
+            self.assertEqual(camera.events[0]["category"], "unknown")
+            pending = self.store.pending()
+            self.assertEqual(len(pending), 1)
+            self.assertTrue(pending[0]["has_body"])
+            self.assertEqual(client.get("/api/people/summary").json,
+                             {"people": 0, "faces": 0, "body_only": 1})
+            faces.visible = True
+            camera._process(frame)
+            self.assertTrue(self.store.pending()[0]["has_face"])
+            self.assertEqual(client.get("/api/people/summary").json,
+                             {"people": 0, "faces": 1, "body_only": 0})
+            owner = self.store.add_person("甲", "leader")
+            self.store.assign_pending(pending[0]["id"], owner)
+            self.assertEqual(self.store.person(owner)["body_count"], 1)
+            self.assertEqual(self.store.person(owner)["face_count"], 1)
+            self.assertEqual(client.get("/api/people/summary").json,
+                             {"people": 1, "faces": 0, "body_only": 0})
+            camera.stop()
+            faces.visible = False
+            camera._process(frame)
+            timer.return_value = 10.5
+            camera._process(frame)
+            track = camera.status()["tracks"][0]
+            self.assertEqual(track["candidate"], "甲")
+            self.assertEqual(track["category"], "unknown")
+            other = self.store.add_person("乙", "colleague")
+            self.store.delete_person(owner)
+            self.store.add_face(other, frame, np.array([0., 1.]))
+            faces.visible = True
+            for _ in range(3):
+                camera._process(frame)
+            track = camera.status()["tracks"][0]
+            self.assertEqual(track["name"], "乙")
+            self.assertIsNone(track["candidate"])
+            self.assertEqual(client.get("/api/pending").json, [])
 
     def test_review_unknown_face_then_assign_to_person(self):
         person_id = self.store.add_person("王经理", "leader")
@@ -226,6 +287,7 @@ class RadarTests(unittest.TestCase):
             def detectMultiScale(self, frame, **kwargs):
                 return np.array([[40, 10, 80, 200]]), None
         camera = Camera(self.store, NoFaces(), Audio(self.store), Heads())
+        camera.bodies.ready = False
         camera.hog = Hog()
         camera._process(np.zeros((480, 640, 3), dtype=np.uint8))
         self.assertEqual(camera.status()["tracks"], [])
@@ -247,6 +309,7 @@ class RadarTests(unittest.TestCase):
         class Hog:
             def detectMultiScale(self, frame, **kwargs): return np.empty((0, 4)), None
         camera = Camera(self.store, NoFaces(), Audio(self.store), Heads())
+        camera.bodies.ready = False
         camera.hog = Hog()
         camera._process(np.zeros((480, 640, 3), dtype=np.uint8))
         camera._process(np.zeros((480, 640, 3), dtype=np.uint8))
@@ -264,12 +327,14 @@ class RadarTests(unittest.TestCase):
             def embedding(self, frame, face):
                 return np.zeros((112, 112, 3), dtype=np.uint8), np.zeros(128, dtype=np.float32)
             def best_match(self, vector, samples, threshold): return person_id, 0.82
+            def quality(self, frame, face): return True
         class Heads:
             ready = True
             def detect(self, frame): return [[100, 100, 180, 190]]
         class Hog:
             def detectMultiScale(self, frame, **kwargs): return np.empty((0, 4)), None
         camera = Camera(self.store, Faces(), Audio(self.store), Heads())
+        camera.bodies.ready = False
         camera.hog = Hog()
         frame = np.zeros((480, 640, 3), dtype=np.uint8)
         for _ in range(3):

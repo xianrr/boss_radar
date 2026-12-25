@@ -42,3 +42,19 @@
 .history td[colspan]{text-align:center;color:#9dbbbd}
 .history-pages{justify-content:flex-end;margin-top:14px}
 .history button:disabled{opacity:.45;cursor:default}
+
+.pending-samples{display:flex;gap:6px;align-items:center;background:#09181e;border-radius:7px}
+.pending-samples img{width:0;flex:1;min-width:0;aspect-ratio:auto;height:152px;object-fit:contain}
+.person-row{flex-wrap:wrap}
+
+.menu-card{display:flex;align-items:center;gap:12px;text-align:left;color:inherit;font-size:16px}
+.menu-card strong{font-size:20px;color:#62ddae;font-variant-numeric:tabular-nums}
+.menu-card small{color:#a7c5c8;font-size:13px}
+.menu-card span:last-child{margin-left:auto;font-size:24px;color:#8cadb1}
+.menu-card:hover{border-color:#50857e}
+dialog{background:#102229;color:inherit;border:1px solid #35535c;border-radius:16px;padding:20px;
+       width:min(780px,94vw);max-height:85dvh;overflow:auto}
+dialog::backdrop{background:#031014b8}
+dialog .panel-title{position:sticky;top:-20px;background:#102229;padding:14px 0;z-index:1}
+dialog .panel-title button{margin-left:auto}
+body:has(dialog[open]){overflow:hidden}

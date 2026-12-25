@@ -8,11 +8,13 @@ import time
 from collections import deque
 
 import cv2
+
 try:
     from cv2_enumerate_cameras import enumerate_cameras
 except ImportError:
     enumerate_cameras = None
 
+from .body import BodyEngine
 from .core import ROOT, FaceEngine, HeadEngine, Store, distance_score
 
 
@@ -235,9 +237,11 @@ def open_capture(index, capture_factory=None, sleeper=time.sleep, attempts=2, wa
 
 
 class Camera:
-    def __init__(self, store: Store, faces: FaceEngine, audio: Audio, heads: HeadEngine | None = None):
+    def __init__(self, store: Store, faces: FaceEngine, audio: Audio,
+                 heads: HeadEngine | None = None, bodies: BodyEngine | None = None):
         self.store, self.faces, self.audio = store, faces, audio
         self.heads = heads or HeadEngine()
+        self.bodies = bodies or BodyEngine()
         self.lock = threading.RLock()
         self.control_lock = threading.Lock()
         self.worker = None
@@ -310,7 +314,10 @@ class Camera:
             direction = direction_for(x, s)
             zone = ["远", "中", "近"][proximity_zone(proximity, s)]
             p = self.store.person(t["person_id"]) if t["person_id"] else None
-            result.append({"id": t["id"], "x": x, "size": round(t["size"], 3), "proximity": round(proximity, 3), "direction": direction, "zone": zone,
+            candidate = self.store.person(t["candidate"]) if not p and t.get("candidate") else None
+            result.append({"candidate": candidate["name"] if candidate else None,
+                           "id": t["id"], "x": x, "size": round(t["size"], 3),
+                           "proximity": round(proximity, 3), "direction": direction, "zone": zone,
                            "offset_pct": round((x - 0.5) * 100, 1),
                            "muted": in_mute_zone(t, s),
                            "body_box": t.get("body_box"), "head_box": t.get("head_box"),
@@ -346,7 +353,7 @@ class Camera:
                 self.active_device = device or {"index": index, "id": "", "name": f"编号 {index}"}
         next_detection = 0
         next_preview = 0
-        next_body = 0
+        next_heads = 0
         failed_reads = 0
         try:
             while self.running:
@@ -371,10 +378,10 @@ class Camera:
                 if self.store.settings()["mirror"]:
                     frame = cv2.flip(frame, 1)
                 if now >= next_detection:
-                    next_detection = now + 1 / 3
-                    self._process(frame, detect_body=now >= next_body)
-                    if now >= next_body:
-                        next_body = now + 0.65
+                    next_detection = now + (0.2 if self.bodies.ready else 1 / 3)
+                    self._process(frame, detect_heads=now >= next_heads)
+                    if now >= next_heads:
+                        next_heads = now + 0.35
                 ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 76])
                 if ok:
                     with self.lock:
@@ -390,17 +397,17 @@ class Camera:
                 self._finish_tracks()
                 self.active_device = None
 
-    def _process(self, frame, detect_body=True):
-        # HOG gives early person detection; a visible face can also create a track
-        # when HOG misses a partially visible approaching person.
-        bodies = []
-        if detect_body:
+    def _process(self, frame, detect_heads=True):
+        if self.bodies.ready:
+            bodies = self.bodies.detect(frame)
+        else:
             small = cv2.resize(frame, (320, 240))
             boxes, _ = self.hog.detectMultiScale(small, winStride=(8, 8), padding=(4, 4), scale=1.12)
             bodies = [[int(2*x), int(2*y), int(2*(x+w)), int(2*(y+h))] for x, y, w, h in boxes]
-        face_rows = self.faces.detect(frame)
+        face_rows = self.faces.detect(frame) if detect_heads else []
+        heads = self.heads.detect(frame) if detect_heads else []
         detections = [{"box": b, "body_box": b, "head_box": None, "face": None} for b in bodies]
-        for head in self.heads.detect(frame):
+        for head in heads:
             match = next((d for d in detections if d["body_box"] is not None and d["head_box"] is None
                           and head_in_body(head, d["body_box"])), None)
             if match is None:
@@ -429,48 +436,97 @@ class Camera:
         with self.lock:
             if self.worker is not None and not self.running:
                 return
-            self._update_tracks(detections, settings, samples, frame, detect_body, now)
+            self._update_tracks(detections, settings, samples, frame, detect_heads, now)
 
-    def _update_tracks(self, detections, settings, samples, frame, detect_body, now):
+    def _update_tracks(self, detections, settings, samples, frame, detect_heads, now):
         self._finish_tracks(now)
         used = set()
+        body_samples = None
         for d in detections:
             candidates = [(detection_overlap(d, t), key) for key, t in self.tracks.items() if key not in used]
             score, key = max(candidates, default=(0, None))
+            if score >= 0.18 and not detect_heads:
+                previous = self.tracks[key]
+                if previous["head_box"] and previous["body_box"]:
+                    old, new = previous["body_box"], d["body_box"]
+                    dx, dy = new[0] - old[0], new[1] - old[1]
+                    x1, y1, x2, y2 = previous["head_box"]
+                    d["head_box"] = [x1+dx, y1+dy, x2+dx, y2+dy]
             measured = proximity_from_detection(d)
             if score < 0.18:
                 key = self.next_id
                 self.next_id += 1
                 self.tracks[key] = {"id": key, "box": d["box"], "body_box": d["body_box"],
-                                    "head_box": d["head_box"], "last": now, "seen": 0,
+                                    "head_box": d["head_box"], "last": now,
                                     "observations": 0,
                                     "person_id": None, "score": 0, "votes": deque(maxlen=5),
                                     "size": measured, "proximity": distance_score(measured, settings["seat_scale"]),
                                     "alert_zone": -1, "alert_identity": None,
-                                    "pending_saved": False, "first": now}
+                                    "body_votes": deque(maxlen=3)}
             t = self.tracks[key]
             used.add(key)
-            if detect_body or d["body_box"] is not None:
-                t["body_box"] = d["body_box"]
+            t["body_box"] = d["body_box"]
             t["box"], t["head_box"], t["last"] = d["box"], d["head_box"], now
             t["observations"] += 1
             alpha = 0.6 if measured > t["size"] else 0.4
             t["size"] += alpha * (measured - t["size"])
             t["proximity"] = distance_score(t["size"], settings["seat_scale"])
+            face_sample = None
             if d["face"] is not None and now >= t.get("next_match", 0):
                 crop, vector = self.faces.embedding(frame, d["face"])
                 person_id, confidence = self.faces.best_match(vector, samples, float(settings["match_threshold"]))
                 t["votes"].append(person_id)
                 t["score"] = confidence
-                t["seen"] += 1
-                if person_id and list(t["votes"]).count(person_id) >= 3:
+                if person_id and t["votes"].count(person_id) >= 3:
                     t["person_id"] = person_id
                     t["next_match"] = now + 2
-                if not t["person_id"] and not t["pending_saved"] and t["seen"] >= 3 and now - t["first"] >= 0.8:
-                    if self.faces.quality(frame, d["face"]):
-                        self.store.add_pending(crop, vector)
-                        t["pending_saved"] = True
+                    t["candidate"] = None
+                    if t.get("pending_id"):
+                        self.store.delete_pending(t.pop("pending_id"))
+                elif not t["person_id"] and not person_id and self.faces.quality(frame, d["face"]):
+                    quality = float(d["face"][2] * d["face"][3])
+                    if quality > t.get("face_quality", 0):
+                        t["face_quality"] = quality
+                        face_sample = (crop, vector)
+            if not t["person_id"]:
+                if body_samples is None and t["body_box"] and self.bodies.ready and now >= t.get("next_body_match", 0):
+                    body_samples = self.store.body_samples()
+                self._review_samples(t, frame, face_sample, now, body_samples)
             self._alert(t, settings)
+
+    def _review_samples(self, track, frame, face_sample, now, body_samples):
+        body_sample = None
+        box = track["body_box"]
+        if box and self.bodies.ready and now >= track.get("next_body_match", 0):
+            x1, y1, x2, y2 = box
+            crop = frame[y1:y2, x1:x2]
+            if crop.shape[0] >= 48 and crop.shape[1] >= 16:
+                track["next_body_match"] = now + 0.35
+                vector = self.bodies.embedding(crop)
+                person = self.bodies.match(vector, body_samples)
+                votes = track["body_votes"]
+                votes.append(person)
+                track["candidate"] = person if person and votes.count(person) >= 2 else None
+                sharpness = cv2.Laplacian(crop, cv2.CV_64F).var()
+                quality = crop.shape[0] * min(1, sharpness / 80)
+                if quality > track.get("body_quality", -1) * 1.1:
+                    track["body_quality"] = quality
+                    body_sample = (crop, vector)
+
+        if face_sample:
+            track["best_face"] = face_sample
+        if body_sample:
+            track["best_body"] = body_sample
+        if track["observations"] < 2:
+            return
+        if not track.get("pending_id"):
+            face_sample = track.get("best_face")
+            body_sample = track.get("best_body")
+        if face_sample or body_sample:
+            track["pending_id"] = self.store.save_visit(
+                track.get("pending_id"), face=face_sample, body=body_sample)
+            track.pop("best_face", None)
+            track.pop("best_body", None)
 
     def clear_history(self):
         with self.lock:

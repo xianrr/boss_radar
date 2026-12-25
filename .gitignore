@@ -4,5 +4,8 @@ __pycache__/
 .DS_Store
 data/
 models/*.onnx
+models/*.xml
+models/*.bin
+models/*.part
 assets/audio/*.dat
 

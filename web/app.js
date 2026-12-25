@@ -31,8 +31,12 @@ async function api(path, method='GET', body=null) {
   if (!res.ok) throw new Error(data.error || `请求失败 ${res.status}`);
   return data;
 }
-function toast(message) { const el=$('toast'); el.textContent=message; el.style.display='block'; clearTimeout(el.timer); el.timer=setTimeout(()=>el.style.display='none',4000); }
+function toast(message) { const el=$('toast'); (document.querySelector('dialog[open]')||document.body).append(el); el.textContent=message; el.style.display='block'; clearTimeout(el.timer); el.timer=setTimeout(()=>el.style.display='none',4000); }
 function action(fn) { return async (e)=>{if(e) e.preventDefault(); try {await fn(e);} catch(err){toast(err.message);} }; }
+
+function trackName(track) {
+  return track.candidate ? '疑似 '+track.candidate : track.name;
+}
 
 function radar(tracks) {
   currentTracks = tracks;
@@ -40,7 +44,7 @@ function radar(tracks) {
   const pills=tracks.map(t=>{
     const el=document.createElement('span');
     el.className=`track-pill ${t.category}`;
-    el.textContent=`${t.name} · ${formatOffset(t.offset_pct)} · ${t.zone} · 接近度 ${Math.round(t.proximity*100)}`;
+    el.textContent=`${trackName(t)} · ${formatOffset(t.offset_pct)} · ${t.zone} · 接近度 ${Math.round(t.proximity*100)}`;
     if(t.muted){
       el.classList.add('muted');
       el.textContent+=' · 已屏蔽';
@@ -108,7 +112,7 @@ function drawRadar() {
     ctx.fillStyle='#e8f2f2';
     ctx.font='13px sans-serif';
     const labelX=x+(remaining>0?32:15);
-    ctx.fillText(t.name,labelX,y+5,w-labelX-4);
+    ctx.fillText(trackName(t),labelX,y+5,w-labelX-4);
   }
 }
 
@@ -123,7 +127,7 @@ function renderDistanceScale(tracks=currentTracks) {
   $('distance-marker').style.display=closest?'block':'none';
   if(closest){$('distance-marker').style.left=`${closest.proximity*100}%`;}
   const zone=closest?.proximity>=near?'近':closest?.proximity>=far?'中':'远';
-  $('distance-current').textContent=closest?`当前最近目标：${closest.name} · 接近度 ${Math.round(closest.proximity*100)} / 100 · ${zone}区`:'等待检测目标';
+  $('distance-current').textContent=closest?`当前最近目标：${trackName(closest)} · 接近度 ${Math.round(closest.proximity*100)} / 100 · ${zone}区`:'等待检测目标';
 }
 
 function drawTargetBox(ctx, box, color) {
@@ -269,7 +273,7 @@ function drawVideoOverlay(tracks, ready) {
     }
     const box=t.head_box||t.body_box;
     if(!box)continue;
-    const label=(t.name||'未知')+(t.muted?' · 已屏蔽':'');
+    const label=(trackName(t)||'未知')+(t.muted?' · 已屏蔽':'');
     ctx.font='15px sans-serif';
     const width=Math.min(220,ctx.measureText(label).width+14);
     const x=Math.max(0,Math.min(c.width-width,box[0]));
@@ -317,37 +321,90 @@ function saveAudio(){
   audioSave=audioSave.catch(()=>{}).then(()=>api('/api/settings','PATCH',body));
   return audioSave;
 }
+async function refreshCounts(){
+  const counts=await api('/api/people/summary');
+  $('people-count').textContent=counts.people+' 人';
+  $('face-count').textContent=counts.faces+' 张';
+  $('body-only-count').hidden=!counts.body_only;
+  $('body-only-count').textContent='另有 '+counts.body_only+' 条仅人体';
+}
+
+for(const key of ['people','pending']){
+  const dialog=$(key+'-dialog');
+  dialog.querySelector('[data-close]').onclick=()=>dialog.close();
+  dialog.onclose=refreshCounts;
+  $('open-'+key).onclick=action(async()=>{
+    await loadPeople();
+    if(key==='pending')await loadPending();
+    dialog.showModal();
+  });
+}
+
 async function loadPeople() {
-  people=await api('/api/people');const list=$('people-list');list.replaceChildren();
+  people=await api('/api/people');
+  $('people-count').textContent=people.length+' 人';
+  const list=$('people-list');
+  list.replaceChildren();
   for(const p of people){
     const row=document.createElement('div');row.className='person-row';
     const info=document.createElement('div');const strong=document.createElement('strong');strong.textContent=p.name;
-    const small=document.createElement('small');small.textContent=`${categoryNames[p.category]} · ${p.face_count} 张照片`;
+    const small=document.createElement('small');small.textContent=`${categoryNames[p.category]} · 人脸 ${p.face_count} · 人体 ${p.body_count}`;
     info.append(strong,small);
     const actions=document.createElement('div');actions.className='row-actions';
-    const file=document.createElement('input');file.type='file';file.accept='image/*';file.style.display='none';
-    const upload=document.createElement('button');upload.textContent='上传照片';upload.onclick=()=>file.click();
-    file.onchange=action(async()=>{if(!file.files[0])return;const data=new FormData();data.append('photo',file.files[0]);await api(`/api/people/${p.id}/photos`,'POST',data);toast('照片已加入人脸库');await loadPeople();});
+    for(const [endpoint,label] of [['photos','人脸'],['body-photos','全身']]){
+      const file=document.createElement('input');
+      file.type='file';
+      file.accept='image/*';
+      file.hidden=true;
+      const upload=document.createElement('button');
+      upload.textContent='上传'+label+'照';
+      upload.onclick=()=>file.click();
+      file.onchange=action(async()=>{
+        if(!file.files[0])return;
+        const data=new FormData();
+        data.append('photo',file.files[0]);
+        await api('/api/people/'+p.id+'/'+endpoint,'POST',data);
+        toast(label+'样本已保存');
+        await loadPeople();
+      });
+      actions.append(file,upload);
+    }
     const edit=document.createElement('select');[['self','自己'],['leader','领导'],['colleague','同事'],['other','其他']].forEach(([v,n])=>edit.add(new Option(n,v)));edit.value=p.category;
     edit.onchange=action(async()=>{await api(`/api/people/${p.id}`,'PATCH',{category:edit.value});await loadPeople();});
-    const del=document.createElement('button');del.textContent='删除';del.className='danger';del.onclick=action(async()=>{if(confirm(`删除 ${p.name} 及其人脸照片？`)){await api(`/api/people/${p.id}`,'DELETE');await loadPeople();await loadPending();}});
-    actions.append(file,upload,edit,del);row.append(info,actions);list.append(row);
+    const del=document.createElement('button');del.textContent='删除';del.className='danger';del.onclick=action(async()=>{if(confirm(`删除 ${p.name} 及其人脸和人体样本？`)){await api(`/api/people/${p.id}`,'DELETE');await loadPeople();}});
+    actions.append(edit,del);row.append(info,actions);list.append(row);
   }
-  if(!people.length)list.textContent='先增加人员，再上传清晰的正脸照片。';
+  if(!people.length)list.textContent='先增加人员，再上传正脸照或单人全身照。';
 }
 async function loadPending() {
-  const items=await api('/api/pending');const list=$('pending-list');list.replaceChildren();
+  const items=await api('/api/pending');
+  const list=$('pending-list');
+  const selected=new Map([...list.querySelectorAll('select')].map(el=>[el.dataset.id,el.value]));
+  list.replaceChildren();
   for(const item of items){
     const box=document.createElement('div');box.className='pending-item';
-    const img=document.createElement('img');img.src=`/api/pending/${item.id}/image`;img.alt='待维护人脸';
-    const small=document.createElement('small');small.textContent=`出现 ${item.seen_count} 次 · ${new Date(item.last_seen*1000).toLocaleString()}`;
-    const select=document.createElement('select');select.add(new Option('关联已有人员',''));people.forEach(p=>select.add(new Option(p.name,p.id)));
+    const samples=document.createElement('div');
+    samples.className='pending-samples';
+    for(const [kind,label] of [['body','人体'],['face','人脸']]){
+      if(!item['has_'+kind])continue;
+      const img=document.createElement('img');
+      img.src='/api/pending/'+item.id+'/image?kind='+kind+'&v='+item.last_seen;
+      img.alt=label;
+      samples.append(img);
+    }
+    const small=document.createElement('small');
+    small.textContent=new Date(item.first_seen*1000).toLocaleString();
+    const select=document.createElement('select');
+    select.dataset.id=item.id;
+    select.add(new Option('关联已有人员',''));
+    people.forEach(p=>select.add(new Option(p.name,p.id)));
+    select.value=selected.get(item.id)||'';
     const actions=document.createElement('div');actions.className='row-actions';
     const assign=document.createElement('button');assign.textContent='关联';assign.onclick=action(async()=>{if(!select.value)throw new Error('请先选择人员');await api(`/api/pending/${item.id}/assign`,'POST',{person_id:select.value});await loadPending();await loadPeople();});
     const del=document.createElement('button');del.textContent='忽略并删除';del.className='ghost';del.onclick=action(async()=>{await api(`/api/pending/${item.id}`,'DELETE');await loadPending();});
-    actions.append(assign,del);box.append(img,small,select,actions);list.append(box);
+    actions.append(assign,del);box.append(samples,small,select,actions);list.append(box);
   }
-  if(!items.length)list.textContent='暂无待维护人脸';
+  if(!items.length)list.textContent='暂无待维护人员';
 }
 const levelNames={none:'无提醒',visual:'仅视觉',soft:'一级',urgent:'二级'};
 const historyForm=$('history-filter');
@@ -434,7 +491,8 @@ async function poll() {
     $('camera-error').textContent=cam.error || '';
     if(cam.has_frame)$('video').dataset.ready='1';
     else delete $('video').dataset.ready;
-    $('model-state').textContent=state.models_ready?'人脸模型已就绪':'人脸模型缺失';
+    $('model-state').textContent=(state.models_ready?'人脸就绪':'人脸模型缺失')+' · '+
+      (state.body_model_ready?'人体就绪':'人体模型缺失');
     $('head-model-state').textContent=state.head_model_ready?'':'头部模型缺失（请运行下载脚本）';
     $('audio-state').textContent=state.audio.error || (state.audio.mode==='off'?'已静音':state.audio.ready?'音频设备就绪':'等待所选设备重新连接');
     renderAudioDevices(state.audio.devices,state.settings.audio_device_name);
@@ -505,4 +563,10 @@ for(const key of ['far','near'])$(key+'-boundary').oninput=()=>{
   }
   radar(currentTracks);
 };
-loadPeople().then(loadPending).catch(err=>toast(err.message));poll();setInterval(()=>loadPeople().then(loadPending).catch(()=>{}),10000);
+refreshCounts().catch(err=>toast(err.message));
+poll();
+setInterval(()=>{
+  if($('pending-dialog').open){
+    if(!$('pending-list').contains(document.activeElement))loadPending().catch(()=>{});
+  }else refreshCounts().catch(()=>{});
+},5000);

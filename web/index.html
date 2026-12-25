@@ -37,19 +37,13 @@
       </article>
     </section>
     <section class="bottom-grid">
-      <article class="panel">
-        <div class="panel-title"><h2>人员管理</h2><span id="model-state" class="subtle"></span></div>
-        <form id="person-form" class="inline-form">
-          <input id="person-name" required maxlength="80" placeholder="姓名或备注">
-          <select id="person-category"><option value="self">自己</option><option value="leader">领导</option><option value="colleague">同事</option><option value="other">其他</option></select>
-          <button type="submit">增加人员</button>
-        </form>
-        <div id="people-list" class="rows"></div>
-      </article>
-      <article class="panel">
-        <div class="panel-title"><h2>待维护人脸</h2><span class="subtle">清晰的未知人脸会自动加入</span></div>
-        <div id="pending-list" class="pending-grid"></div>
-      </article>
+      <button class="panel menu-card" id="open-people" aria-haspopup="dialog">
+        <span>已建人员</span><strong id="people-count">—</strong><span aria-hidden="true">›</span>
+      </button>
+      <button class="panel menu-card" id="open-pending" aria-haspopup="dialog">
+        <span>待维护人脸</span><strong id="face-count">—</strong>
+        <small id="body-only-count" hidden></small><span aria-hidden="true">›</span>
+      </button>
     </section>
     <section class="bottom-grid">
       <article class="panel">
@@ -138,6 +132,24 @@
       </div>
     </section>
   </main>
+  <dialog id="people-dialog" aria-labelledby="people-title">
+    <div class="panel-title"><h2 id="people-title">人员管理</h2><span id="model-state" class="subtle"></span>
+      <button class="ghost" data-close>返回</button>
+    </div>
+    <form id="person-form" class="inline-form">
+      <input id="person-name" required maxlength="80" placeholder="姓名或备注">
+      <select id="person-category"><option value="self">自己</option><option value="leader">领导</option><option value="colleague">同事</option><option value="other">其他</option></select>
+      <button type="submit">增加人员</button>
+    </form>
+    <div id="people-list" class="rows"></div>
+  </dialog>
+  <dialog id="pending-dialog" aria-labelledby="pending-title">
+    <div class="panel-title"><h2 id="pending-title">待维护人员</h2>
+      <button class="ghost" data-close>返回</button>
+    </div>
+    <p class="hint">同一次经过的人体和人脸可一起关联。请先在人员管理中添加姓名。</p>
+    <div id="pending-list" class="pending-grid"></div>
+  </dialog>
   <div id="toast" role="status"></div>
   <script src="/web/app.js"></script>
 </body>

@@ -42,6 +42,7 @@ def create_app(store=None, faces=None, audio=None, camera=None):
     def status():
         return jsonify({"camera": camera.status(), "models_ready": faces.ready,
                         "head_model_ready": camera.heads.ready,
+                        "body_model_ready": camera.bodies.ready,
                         "audio": audio.status(), "settings": store.settings()})
 
     @app.post("/api/camera/start")
@@ -101,6 +102,10 @@ def create_app(store=None, faces=None, audio=None, camera=None):
                 time.sleep(0.08)
         return Response(stream(), mimetype="multipart/x-mixed-replace; boundary=frame")
 
+    @app.get("/api/people/summary")
+    def people_summary():
+        return jsonify(store.people_summary())
+
     @app.route("/api/people", methods=["GET", "POST"])
     def people():
         if request.method == "GET":
@@ -126,10 +131,14 @@ def create_app(store=None, faces=None, audio=None, camera=None):
             return jsonify({"error": str(exc)}), 400
 
     @app.post("/api/people/<person_id>/photos")
+    @app.post("/api/people/<person_id>/body-photos")
     def upload_face(person_id):
         if not store.person(person_id):
             abort(404)
-        if not faces.ready:
+        body_photo = request.path.endswith("/body-photos")
+        if body_photo and not camera.bodies.ready:
+            return jsonify({"error": "人体模型不可用，请检查模型文件"}), 503
+        if not body_photo and not faces.ready:
             return jsonify({"error": "人脸模型尚未安装"}), 503
         file = request.files.get("photo")
         if not file:
@@ -138,6 +147,16 @@ def create_app(store=None, faces=None, audio=None, camera=None):
         image = cv2.imdecode(encoded, cv2.IMREAD_COLOR)
         if image is None or image.shape[0] * image.shape[1] > 24_000_000:
             return jsonify({"error": "无法读取照片或尺寸过大"}), 400
+        if body_photo:
+            boxes = camera.bodies.detect(image)
+            if len(boxes) != 1:
+                return jsonify({"error": "请上传仅包含一名站立人员的全身照"}), 400
+            x1, y1, x2, y2 = boxes[0]
+            crop = image[y1:y2, x1:x2]
+            if crop.shape[0] < 80 or crop.shape[1] < 24:
+                return jsonify({"error": "人体太小，请选择更清晰的全身照"}), 400
+            sample_id = store.add_body(person_id, crop, camera.bodies.embedding(crop))
+            return jsonify({"id": sample_id}), 201
         found = faces.detect(image)
         if len(found) != 1:
             return jsonify({"error": "照片需要有且仅有一张清晰人脸"}), 400
@@ -153,7 +172,7 @@ def create_app(store=None, faces=None, audio=None, camera=None):
 
     @app.get("/api/pending/<item_id>/image")
     def pending_image(item_id):
-        path = store.pending_image(item_id)
+        path = store.pending_image(item_id, request.args.get("kind", "face"))
         if not path:
             abort(404)
         return send_file(path, mimetype="image/jpeg")
