@@ -299,11 +299,15 @@ function saveAudio(){
   return audioSave;
 }
 async function refreshCounts(){
-  const counts=await api('/api/people/summary');
+  const counts=await api('/api/dashboard/summary');
   $('people-count').textContent=counts.people+' 人';
   $('face-count').textContent=counts.faces+' 张';
   $('body-only-count').hidden=!counts.body_only;
   $('body-only-count').textContent='另有 '+counts.body_only+' 条仅人体';
+  $('recognition-count').textContent=counts.recognitions+' 条';
+  $('review-count').textContent=counts.unreviewed+' 条待复核';
+  $('visit-count').textContent=counts.visits+' 条';
+  $('active-count').textContent=counts.active_visits+' 人在场';
 }
 
 async function poll() {

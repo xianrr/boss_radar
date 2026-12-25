@@ -75,6 +75,8 @@ class RadarTests(unittest.TestCase):
             self.assertEqual(client.get(path+"/image").mimetype, "image/jpeg")
             self.assertEqual(client.patch(path, json={"review":"wrong"}).status_code, 200)
             self.assertEqual(client.get("/api/recognitions?review=wrong").json["total"], 1)
+            counts = client.get("/api/dashboard/summary").json
+            self.assertEqual((counts["recognitions"], counts["unreviewed"]), (1, 0))
             self.assertEqual(track["category"], "unknown")
             other = self.store.add_person("乙", "colleague")
             self.store.delete_person(owner)
@@ -235,8 +237,11 @@ class RadarTests(unittest.TestCase):
                 camera._alert(t)
             clock.return_value = 111
             camera._alert(camera.tracks[1])
+            counts = self.store.dashboard_summary()
+            self.assertEqual((counts["visits"], counts["active_visits"]), (2, 2))
             clock.return_value = 115
             camera.stop()
+        self.assertEqual(self.store.dashboard_summary()["active_visits"], 0)
         client = create_app(store=self.store).test_client()
         visits = client.get("/api/visits").json["items"]
         self.assertEqual(len(visits), 2)

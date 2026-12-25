@@ -300,13 +300,21 @@ class Store:
                               [*params, size, (page - 1) * size])
             return {"total": total, "items": [dict(row) for row in rows], "page": page, "size": size}
 
-    def people_summary(self):
+    def dashboard_summary(self):
         with self.lock, self._connect() as db:
             return dict(db.execute("""
                 SELECT (SELECT count(*) FROM people) AS people,
-                       count(file) AS faces, count(*) - count(file) AS body_only
+                       count(file) AS faces, count(*) - count(file) AS body_only,
+                       (SELECT count(*) FROM recognitions) AS recognitions,
+                       (SELECT count(*) FROM recognitions WHERE review='unreviewed') AS unreviewed,
+                       (SELECT count(*) FROM visits) AS visits,
+                       (SELECT count(*) FROM visits WHERE ended IS NULL AND legacy=0) AS active_visits
                 FROM pending
             """).fetchone())
+
+    def people_summary(self):
+        counts = self.dashboard_summary()
+        return {key: counts[key] for key in ("people", "faces", "body_only")}
 
     def people(self):
         with self.lock, self._connect() as db:

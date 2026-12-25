@@ -47,10 +47,15 @@
 .pending-samples img{width:0;flex:1;min-width:0;aspect-ratio:auto;height:152px;object-fit:contain}
 .person-row{flex-wrap:wrap}
 
-.menu-card{display:flex;align-items:center;gap:12px;text-align:left;color:inherit;font-size:16px}
+.menu-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px}
+.menu-card{display:grid;grid-template-columns:1fr auto;grid-template-rows:auto auto 1fr;
+  align-items:center;gap:6px 10px;font-size:16px}
+.menu-card::after{content:"›";grid-area:1/2/4/3;font-size:24px;color:#8cadb1}
+.menu-card strong,.menu-card small{grid-column:1}
+@media(max-width:760px){.menu-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:360px){.menu-grid{grid-template-columns:1fr}}
 .menu-card strong{font-size:20px;color:#62ddae;font-variant-numeric:tabular-nums}
 .menu-card small{color:#a7c5c8;font-size:13px}
-.menu-card span:last-child{margin-left:auto;font-size:24px;color:#8cadb1}
 .menu-card:hover{border-color:#50857e}
 
 .menu-card,.records-nav a{text-decoration:none;color:#e8f2f2}
@@ -65,4 +70,3 @@
 .detail-row table{font-size:13px}
 .history-scroll{max-height:none}
 .history td button{padding:6px 10px}
-.menu-card{flex-wrap:wrap}

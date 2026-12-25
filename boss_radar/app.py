@@ -140,6 +140,10 @@ def create_app(store=None, faces=None, audio=None, camera=None):
                 time.sleep(0.08)
         return Response(stream(), mimetype="multipart/x-mixed-replace; boundary=frame")
 
+    @app.get("/api/dashboard/summary")
+    def dashboard_summary():
+        return jsonify(store.dashboard_summary())
+
     @app.get("/api/people/summary")
     def people_summary():
         return jsonify(store.people_summary())

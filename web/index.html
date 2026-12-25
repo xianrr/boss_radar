@@ -37,17 +37,6 @@
       </article>
     </section>
     <section class="bottom-grid">
-      <a class="panel menu-card" href="/people">
-        <span>已建人员</span><strong id="people-count">—</strong><span aria-hidden="true">›</span>
-      </a>
-      <a class="panel menu-card" href="/pending">
-        <span>待维护人脸</span><strong id="face-count">—</strong>
-        <small id="body-only-count" hidden></small><span aria-hidden="true">›</span>
-      </a>
-      <a class="panel menu-card" href="/recognitions"><span>识别记录</span><span aria-hidden="true">›</span></a>
-      <a class="panel menu-card" href="/history"><span>接近记录</span><span aria-hidden="true">›</span></a>
-    </section>
-    <section class="bottom-grid">
       <article class="panel">
         <div class="panel-title"><h2>提醒设置</h2><span class="subtle">更近区域会升级提醒</span></div>
         <div class="settings-grid">
@@ -85,6 +74,23 @@
         <button id="save-audio">保存声音设置</button><p id="audio-state" class="hint"></p>
       </article>
     </section>
+    <nav class="menu-grid" aria-label="人员与记录">
+      <a class="panel menu-card" href="/people">
+        <span>已建人员</span><strong id="people-count">—</strong>
+      </a>
+      <a class="panel menu-card" href="/pending">
+        <span>待维护人脸</span><strong id="face-count">—</strong>
+        <small id="body-only-count" hidden></small>
+      </a>
+      <a class="panel menu-card" href="/recognitions">
+        <span>识别记录</span><strong id="recognition-count">—</strong>
+        <small id="review-count"></small>
+      </a>
+      <a class="panel menu-card" href="/history">
+        <span>接近记录</span><strong id="visit-count">—</strong>
+        <small id="active-count"></small>
+      </a>
+    </nav>
   </main>
   <div id="toast" role="status"></div>
   <script src="/web/common.js"></script>
