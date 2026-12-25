@@ -72,3 +72,11 @@
 .history td button{padding:6px 10px}
 
 .sample-panel:not([hidden]){display:grid;grid-template-columns:repeat(auto-fill,minmax(165px,1fr));gap:10px}.visit-image{display:block;max-width:min(100%,360px);max-height:300px;margin:8px 0}.detail-row .row-actions{margin:10px 0}
+
+.person-picker{position:relative;min-width:0;margin-bottom:6px}
+.person-picker input{width:100%;min-width:0}
+.person-options{position:absolute;top:100%;left:0;right:0;z-index:5;max-height:220px;overflow:auto;text-align:left;background:#102229;border:1px solid #45636b;border-radius:8px;box-shadow:0 6px 16px #0006;padding:5px;color:#9dbbbd}
+.person-options button{display:block;width:100%;text-align:left;background:transparent;color:#e8f2f2;overflow-wrap:anywhere;font-weight:400}
+.person-options button:hover,.person-options button:focus{background:#23504a}
+.detail-row .person-picker{width:230px;margin-bottom:0}
+.detail-row .person-options{position:static}

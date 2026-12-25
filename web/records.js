@@ -1,12 +1,91 @@
 let people = [];
+function matchesName(person, query) {
+  return person.name.toLowerCase().includes(query.trim().toLowerCase());
+}
+
 function personChoice(emptyLabel, exclude) {
-  const select=document.createElement('select');
-  select.setAttribute('aria-label','更正人员');
-  select.add(new Option('选择操作','',true,true));
-  select.options[0].disabled=true;
-  people.filter(p=>p.id!==exclude).forEach(p=>select.add(new Option('关联到 '+p.name,p.id)));
-  select.add(new Option(emptyLabel,'unassign'));
-  return select;
+  const picker=document.createElement('div');
+  picker.className='person-picker';
+  const input=document.createElement('input');
+  input.type='search';
+  input.placeholder='输入姓名匹配候选';
+  input.setAttribute('aria-label','搜索关联人员');
+  input.autocomplete='off';
+  input.setAttribute('role','combobox');
+  input.setAttribute('aria-autocomplete','list');
+  input.setAttribute('aria-expanded','false');
+  const choices=document.createElement('div');
+  choices.className='person-options';
+  choices.id='person-options-'+crypto.randomUUID();
+  input.setAttribute('aria-controls',choices.id);
+  choices.hidden=true;
+  picker.append(input,choices);
+
+  function close(){
+    choices.hidden=true;
+    input.setAttribute('aria-expanded','false');
+  }
+
+  function choose(value, label){
+    input.focus();
+    picker.value=value;
+    input.value=label;
+    close();
+  }
+
+  function show(){
+    choices.replaceChildren();
+    const query=picker.value?'':input.value;
+    function option(value, label, description){
+      const button=document.createElement('button');
+      button.type='button';
+      button.textContent=description;
+      button.onclick=()=>choose(value,label);
+      choices.append(button);
+    }
+    for(const person of people){
+      if(person.id===exclude || !matchesName(person,query))continue;
+      option(person.id,person.name,person.name+' · '+categoryNames[person.category]);
+    }
+    if(!choices.childElementCount)choices.textContent='没有匹配的人员';
+    if(emptyLabel)option('unassign',emptyLabel,emptyLabel);
+    choices.hidden=false;
+    input.setAttribute('aria-expanded','true');
+  }
+
+  input.onfocus=()=>{input.select();show();};
+  input.onclick=()=>{if(choices.hidden)show();};
+  input.oninput=()=>{
+    picker.value='';
+    show();
+  };
+  picker.onfocusout=event=>{
+    if(!picker.contains(event.relatedTarget))close();
+  };
+  choices.onmousedown=event=>event.preventDefault();
+  picker.onkeydown=event=>{
+    if(event.isComposing)return;
+    if(event.key==='Escape'){input.focus();close();return;}
+    if(!['ArrowDown','ArrowUp','Enter'].includes(event.key))return;
+    if(event.key==='Enter' && choices.hidden)return;
+    if(choices.hidden)show();
+    const options=[...choices.querySelectorAll('button')];
+    const index=options.indexOf(document.activeElement);
+    if(event.key==='Enter'){
+      if(index<0 && options.length===(emptyLabel?2:1))
+        options[0].click();
+      return;
+    }
+    event.preventDefault();
+    const next=event.key==='ArrowDown'?index+1:index-1;
+    if(options[next])options[next].focus();
+    else if(index>=0)input.focus();
+  };
+  picker.restore=value=>{
+    const person=people.find(p=>p.id===value);
+    if(person)choose(person.id,person.name);
+  };
+  return picker;
 }
 
 async function showSamples(person, panel) {
@@ -45,9 +124,14 @@ async function showSamples(person, panel) {
 
 async function loadPeople() {
   people=await api('/api/people');
+  if(pageName==='people')renderPeople();
+}
+
+function renderPeople(){
   const list=$('people-list');
   list.replaceChildren();
-  for(const p of people){
+  const matches=people.filter(p=>matchesName(p,$('person-name').value));
+  for(const p of matches){
     const row=document.createElement('div');row.className='person-row';
     const info=document.createElement('div');const strong=document.createElement('strong');strong.textContent=p.name;
     const small=document.createElement('small');small.textContent=`${categoryNames[p.category]} · 人脸 ${p.face_count} · 人体 ${p.body_count}`;
@@ -86,12 +170,14 @@ async function loadPeople() {
     });
     actions.append(inspect,edit,del);row.append(info,actions);list.append(row,panel);
   }
+  if(people.length && !matches.length)list.textContent='没有匹配的人员，可使用上方姓名新增。';
   if(!people.length)list.textContent='先增加人员，再上传正脸照或单人全身照。';
 }
-async function loadPending() {
+async function loadPending(refresh=false) {
   const items=await api('/api/pending');
+  if(refresh && $('pending-list').contains(document.activeElement))return;
   const list=$('pending-list');
-  const selected=new Map([...list.querySelectorAll('select')].map(el=>[el.dataset.id,el.value]));
+  const selected=new Map([...list.querySelectorAll('.person-picker')].map(el=>[el.dataset.id,el.value]));
   list.replaceChildren();
   for(const item of items){
     const box=document.createElement('div');box.className='pending-item';
@@ -106,18 +192,17 @@ async function loadPending() {
     }
     const small=document.createElement('small');
     small.textContent=new Date(item.first_seen*1000).toLocaleString();
-    const select=document.createElement('select');
+    const select=personChoice();
     select.dataset.id=item.id;
-    select.add(new Option('关联已有人员',''));
-    people.forEach(p=>select.add(new Option(p.name,p.id)));
-    select.value=selected.get(item.id)||'';
+    select.restore(selected.get(item.id));
     const actions=document.createElement('div');actions.className='row-actions';
-    const assign=document.createElement('button');assign.textContent='关联';assign.onclick=action(async()=>{if(!select.value)throw new Error('请先选择人员');await api(`/api/pending/${item.id}/assign`,'POST',{person_id:select.value});await loadPending();await loadPeople();});
+    const assign=document.createElement('button');assign.textContent='关联';assign.onclick=action(async()=>{if(!select.value)throw new Error('请先选择人员');await api(`/api/pending/${item.id}/assign`,'POST',{person_id:select.value});await loadPending();});
     const del=document.createElement('button');del.textContent='忽略并删除';del.className='ghost';del.onclick=action(async()=>{await api(`/api/pending/${item.id}`,'DELETE');await loadPending();});
     actions.append(assign,del);box.append(samples,small,select,actions);list.append(box);
   }
   if(!items.length)list.textContent='暂无待维护人员';
 }
+$('person-name').oninput=renderPeople;
 $('person-form').onsubmit=action(async()=>{await api('/api/people','POST',{name:$('person-name').value,category:$('person-category').value});$('person-name').value='';await loadPeople();});
 
 const pageName = location.pathname.slice(1);
@@ -311,7 +396,7 @@ async function init(){
     await loadPeople();
     await loadPending();
     setInterval(()=>{
-      if(!$('pending-list').contains(document.activeElement))loadPending().catch(()=>{});
+      if(!$('pending-list').contains(document.activeElement))loadPending(true).catch(()=>{});
     },5000);
   }else {
     if(pageName==='history')people=await api('/api/people');

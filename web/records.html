@@ -18,7 +18,7 @@
 
     </div>
     <form id="person-form" class="inline-form">
-      <input id="person-name" required maxlength="80" placeholder="姓名或备注">
+      <input id="person-name" required maxlength="80" autocomplete="off" placeholder="搜索姓名或输入新姓名" aria-label="搜索或新增人员">
       <select id="person-category"><option value="self">自己</option><option value="leader">领导</option><option value="colleague">同事</option><option value="other">其他</option></select>
       <button type="submit">增加人员</button>
     </form>
